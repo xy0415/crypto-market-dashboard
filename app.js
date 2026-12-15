@@ -94,6 +94,50 @@ el('replay').onclick=()=>{
 const horizon = (data,n) => data.length>n ? 100*(data.slice(-n).reduce((product,bar)=>product*(1+bar.ret),1)-1) : NaN;
 el('compare').innerHTML='<div class="compare-row"><strong>幣種</strong><strong>1 日</strong><strong>7 日</strong><strong>30 日</strong><strong>90 日</strong><strong>30 根年化波動率</strong></div>'+
   names.map(name=>'<div class="compare-row"><strong>'+name+'</strong>'+[1,7,30,90].map(n=>signed(horizon(bars[name],n))).join('')+'<span>'+fmt(calculate(bars[name]).vol,1)+'%</span></div>').join('');
+const riskSymbol=el('riskSymbol'), riskFrom=el('riskFrom'), riskTo=el('riskTo');
+names.forEach(name=>riskSymbol.add(new Option(name+' / USDT',name)));
+function riskDateLimits(reset) {
+  const daily=bars[riskSymbol.value], latest=date(daily.at(-1)), earliest=date(daily[0]);
+  for(const field of [riskFrom,riskTo]){field.min=earliest;field.max=latest;}
+  if(reset || riskFrom.value<earliest || riskFrom.value>latest)riskFrom.value=date(daily.at(-91) || daily[0]);
+  if(reset || riskTo.value>latest || riskTo.value<earliest)riskTo.value=latest;
+}
+function createRiskLine(id,color) {
+  const chart=LightweightCharts.createChart(el(id),{
+    autoSize:true,layout:{background:{color:'#101010'},textColor:'#a3a9a7'},
+    grid:{vertLines:{color:'#252525'},horzLines:{color:'#252525'}}
+  });
+  return {chart,line:chart.addSeries(LightweightCharts.AreaSeries,{
+    lineColor:color,topColor:color+'55',bottomColor:color+'08',priceFormat:{type:'custom',formatter:v=>fmt(v,1)+'%'}
+  })};
+}
+const returnLine=createRiskLine('holdingEquity','#58e3ac');
+const drawdownLine=createRiskLine('holdingDrawdown','#ff818b');
+function showHoldingRisk() {
+  const panel=el('riskResults'), status=el('riskStatus');
+  try {
+    if(!el('riskForm').checkValidity())throw Error('請輸入有效日期、本金與無風險利率。');
+    if(riskFrom.value>=riskTo.value)throw Error('結束日須晚於起始日。');
+    const selected=bars[riskSymbol.value].filter(b=>date(b)>=riskFrom.value && date(b)<=riskTo.value);
+    if(!selected.length || date(selected[0])!==riskFrom.value || date(selected.at(-1))!==riskTo.value)
+      throw Error('起訖日須為資料內已有的日線日期。');
+    const result=window.holdingRisk(selected,Number(el('riskCapital').value),Number(el('riskFree').value)/100);
+    panel.innerHTML=card('累積報酬',signed(100*result.total))+card('期末價值',fmt(result.value)+' USDT')+
+      card('損益',fmt(result.pnl)+' USDT')+card('年化複合報酬',pct(100*result.cagr))+
+      card('年化波動率',pct(100*result.volatility))+card('最大回撤',pct(100*result.maxDrawdown))+
+      card('年化夏普比率',fmt(result.sharpe))+card('歷史日 VaR 95%',pct(100*result.historicalVar))+
+      card('最差單日報酬',pct(100*result.worst));
+    status.textContent=riskSymbol.value+'/USDT · '+riskFrom.value+' 至 '+riskTo.value+' · '+result.days+' 筆日報酬';
+    returnLine.line.setData(result.curve.map(p=>({time:p.time,value:p.value})));
+    drawdownLine.line.setData(result.curve.map(p=>({time:p.time,value:p.drawdown})));
+    returnLine.chart.timeScale().fitContent();drawdownLine.chart.timeScale().fitContent();
+  } catch(error) {
+    status.textContent=error.message;panel.replaceChildren();returnLine.line.setData([]);drawdownLine.line.setData([]);
+  }
+}
+el('riskForm').onsubmit=event=>{event.preventDefault();showHoldingRisk();};
+riskSymbol.onchange=()=>{riskDateLimits(false);showHoldingRisk();};
+riskDateLimits(true);showHoldingRisk();
 choose();
 async function get(url) {
   const endpoint=url.startsWith('/api/')?'https://qtemp-backtest.onrender.com'+url:url;
