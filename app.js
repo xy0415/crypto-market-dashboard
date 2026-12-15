@@ -48,18 +48,26 @@ const date=b=>new Date(b.time*1000).toISOString().slice(0,10);
 const asOf = new Date(saved.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
 el('status').textContent='歷史快照 · '+asOf+'（台灣時間）';
 names.forEach(name=>el('symbol').add(new Option(name+' / USDT',name)));
-const overview=names.map(name=>({name,...calculate(bars[name])}));
-const positive=overview.filter(x=>x.change>0).length;
-el('cards').innerHTML=overview.slice(0,4).map(x=>card(x.name+' / USDT · '+date(x.now),fmt(x.now.close,4)+' '+signed(x.change))).join('');
-el('breadth').innerHTML=row('上漲幣種',positive+' / '+names.length)+meters(positive/names.length*100)+row('樣本漲跌中位數',signed((()=>{const a=overview.map(x=>x.change).sort((a,b)=>a-b);return (a[Math.floor(a.length/2)]+a[Math.floor((a.length-1)/2)])/2;})()));
-overview.sort((a,b)=>b.change-a.change).forEach(x=>{
-  const button=document.createElement('button');button.className='tile';button.type='button';
-  button.innerHTML=x.name+'<b>'+pct(x.change)+'</b>';
-  button.style.background=x.change>=0?'rgba(32,190,137,'+Math.min(.60,.12+Math.abs(x.change)/20)+')':'rgba(235,84,105,'+Math.min(.60,.12+Math.abs(x.change)/20)+')';
-  button.onclick=()=>{el('symbol').value=x.name;choose();el('market').scrollIntoView({block:'nearest'});};
-  el('tiles').append(button);
-});
-let selected, maShort, maLong, timer;
+const snapshotQuotes=names.map(name=>({name,price:bars[name].at(-1).close,change:100*bars[name].at(-1).ret}));
+const quoteMap=new Map();
+const clock=stamp=>new Date(stamp).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
+function paintQuotes(quotes,live) {
+  el('cards').innerHTML=quotes.slice(0,4).map(x=>card(x.name+' / USDT · '+(live?'24H':'快照'),fmt(x.price,4)+' '+signed(x.change))).join('');
+  const up=quotes.filter(q=>q.change>0).length, flat=quotes.filter(q=>q.change===0).length, down=quotes.length-up-flat;
+  const a=100*up/quotes.length,b=100*(up+flat)/quotes.length;
+  el('breadth').innerHTML='<div class="breadth-visual"><div role="img" aria-label="上漲 '+up+'、持平 '+flat+'、下跌 '+down+'" class="breadth-ring" style="--up:'+a+'%;--flat:'+b+'%"><b>'+quotes.length+' 幣</b></div><div>'+row('上漲',up+' 檔')+row('持平',flat+' 檔')+row('下跌',down+' 檔')+'</div></div>';
+  el('heatBasis').textContent=live?'Binance 滾動 24 小時漲跌':'已收盤日線漲跌 · 快照';
+  const tiles=el('tiles');tiles.replaceChildren();
+  for(const x of [...quotes].sort((a,b)=>b.change-a.change)){
+    const button=document.createElement('button');button.className='tile';button.type='button';
+    button.innerHTML=x.name+'<b>'+pct(x.change)+'</b>';
+    button.style.background=(x.change>=0?'rgba(32,190,137,':'rgba(235,84,105,')+Math.min(.60,.12+Math.abs(x.change)/20)+')';
+    button.onclick=()=>{el('symbol').value=x.name;choose();refreshLiveSelection();el('market').scrollIntoView({block:'nearest'});};
+    tiles.append(button);
+  }
+}
+paintQuotes(snapshotQuotes,false);
+let selected, maShort, maLong, timer, following=true;
 function render(rescale=false) {
   const count=Number(el('seek').value)+1, data=selected.slice(0,count), period=el('interval').value, factor={'1d':1,'4h':6,'1h':24,'15m':96}[period], d=calculate(data,365*factor);
   candles.setData(data);
@@ -80,13 +88,14 @@ function render(rescale=false) {
 }
 function stop(){clearInterval(timer);timer=null;el('replay').textContent='▶ 回放';}
 function choose(){
-  stop();selected=series[el('interval').value][el('symbol').value];maShort=sma(selected,20);maLong=sma(selected,60);
+  following=true;stop();selected=series[el('interval').value][el('symbol').value];maShort=sma(selected,20);maLong=sma(selected,60);
   el('seek').min=0;el('seek').max=selected.length-1;el('seek').value=selected.length-1;render(true);
 }
-el('symbol').onchange=choose;el('interval').onchange=choose;el('ma').onchange=()=>render();
-el('seek').oninput=()=>{stop();render(true);};
+el('symbol').onchange=()=>{choose();refreshLiveSelection();};el('interval').onchange=()=>{choose();refreshLiveSelection();};el('ma').onchange=()=>render();
+el('seek').oninput=()=>{following=false;stop();render(true);};
 el('replay').onclick=()=>{
   if(timer){stop();return;}
+  following=false;
   if(el('seek').value===el('seek').max){el('seek').value=0;render(true);}
   el('replay').textContent='Ⅱ 暫停';
   timer=setInterval(()=>{if(el('seek').value===el('seek').max){stop();return;}el('seek').stepUp();render(true);},Number(el('speed').value));
@@ -141,18 +150,26 @@ riskDateLimits(true);showHoldingRisk();
 choose();
 async function get(url) {
   const endpoint=url.startsWith('/api/')?'https://qtemp-backtest.onrender.com'+url:url;
-  const response=await fetch(endpoint,{signal:AbortSignal.timeout(22000)});
+  const response=await fetch(endpoint,{cache:'no-store',signal:AbortSignal.timeout(12000)});
   if(!response.ok)throw Error('HTTP '+response.status);
   return response.json();
 }
 async function external(){
   try {
-    const d=(await get('https://api.alternative.me/fng/?limit=1')).data[0], score=Number(d.value);
+    let history, fallback=false;
+    try {history=(await get('https://api.alternative.me/fng/?limit=30')).data;}
+    catch {
+      if(el('fearTrend').querySelector('svg'))return;
+      history=(await get('data/fear-history.json')).data;
+      fallback=true;
+    }
+    const d=history[0], score=Number(d.value);
     const labels={'Extreme Fear':'極度恐懼','Fear':'恐懼','Neutral':'中立','Greed':'貪婪','Extreme Greed':'極度貪婪'};
     if(!Number.isFinite(score)||score<0||score>100)throw Error();
-    el('fear').innerHTML=row('恐懼與貪婪指數',score+' / 100 · '+(labels[d.value_classification]||'未分類'))+meters(score);
-    const source=document.createElement('small');source.textContent='Alternative.me · '+new Date(Number(d.timestamp)*1000).toISOString().slice(0,10);el('fear').append(source);
-  }catch{el('fear').textContent='Alternative.me 恐懼與貪婪指數目前無法讀取。';}
+    el('fear').innerHTML=row('恐懼與貪婪指數',score+' / 100 · '+(labels[d.value_classification]||'未分類'));
+    drawFear(history);
+    const source=document.createElement('small');source.textContent='Alternative.me'+(fallback?' 快照':'')+' · '+new Date(Number(d.timestamp)*1000).toISOString().slice(0,10);el('fear').append(source);
+  }catch{if(!el('fearTrend').querySelector('svg'))el('fear').textContent='Alternative.me 恐懼與貪婪指數目前無法讀取。';}
 }
 function compactUSD(value) {
   return Number.isFinite(value) ? new Intl.NumberFormat('zh-TW',{notation:'compact',maximumFractionDigits:2,style:'currency',currency:'USD'}).format(value) : '—';
@@ -254,7 +271,7 @@ async function refreshNews() {
     const live=combineNews(feeds);
     if(live.length){
       newsItems=live;
-      newsLabel='Equation News · '+(feeds.length===coins.length?'已更新':feeds.map(f=>f[0]).join('、')+' 已更新，部分來源暫不可用');
+      newsLabel='Equation News · '+(feeds.length===coins.length?'已更新 '+clock(Date.now()):feeds.map(f=>f[0]).join('、')+' 已更新，部分來源暫不可用');
       renderNews();
     } else if(!newsItems.length)el('feed').textContent='方程式新聞暫時無法取得，可點重新整理重試。';
     else if(!newsLabel.includes('快照')){newsLabel='Equation News · 更新失敗，顯示上次取得的新聞';renderNews();}
@@ -267,21 +284,105 @@ external();marketOverview();rankings();refreshNews();
 async function depth() {
   const coin=el('symbol').value, panel=el('depth');
   const draw=(book,label)=>{
+    panel.dataset.coin=coin;
     const bid=Number(book.bids[0][0]),ask=Number(book.asks[0][0]);
     panel.innerHTML='<small>'+coin+'/USDT · '+label+' · 買賣價差 '+fmt(ask-bid,6)+' USDT</small>'+
       '<div class="depth-grid"><div><strong class="pos">委買</strong>'+book.bids.map(([price,size])=>row(fmt(Number(price),6),fmt(Number(size),3))).join('')+
       '</div><div><strong class="neg">委賣</strong>'+book.asks.map(([price,size])=>row(fmt(Number(price),6),fmt(Number(size),3))).join('')+'</div></div>';
   };
-  if(coin==='BTC'&&window.BTC_DEPTH)draw(window.BTC_DEPTH,'快照 '+new Date(window.BTC_DEPTH.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}));
-  else panel.textContent='讀取 Binance 委託簿…';
+  if(panel.dataset.coin!==coin&&coin==='BTC'&&window.BTC_DEPTH)draw(window.BTC_DEPTH,'快照 '+new Date(window.BTC_DEPTH.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}));
+  else if(!panel.dataset.coin || panel.dataset.coin!==coin)panel.textContent='讀取 Binance 委託簿…';
   try{
     const book=await get('https://data-api.binance.vision/api/v3/depth?symbol='+coin+'USDT&limit=5');
     if(el('symbol').value===coin)draw(book,'取得時間 '+new Date().toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei'}));
   }catch{if(el('symbol').value===coin&&(coin!=='BTC'||!window.BTC_DEPTH))panel.textContent='Binance 委託簿目前無法讀取。';}
 }
-el('symbol').addEventListener('change',depth);
-el('tiles').addEventListener('click',depth);
+
 el('depthReload').onclick=depth;
-depth();
+const spot='https://data-api.binance.vision/api/v3';
+let lastMarket=0, lastPaint=0, socket, retries=0, selectionRequest=0, pendingCandle;
+const liveSeries=new Map();
+function drawFear(history){
+  const values=history.slice().reverse().map(x=>[Number(x.timestamp),Number(x.value)]).filter(([t,v])=>t>0&&v>=0&&v<=100);
+  if(values.length<2)return;
+  const coords=values.map(([,v],i)=>[32+264*i/(values.length-1),105-v*.9]);
+  const labels=[0,25,50,75,100].map(v=>'<text x="2" y="'+(109-v*.9)+'">'+v+'</text><path d="M30 '+(105-v*.9)+'H300" stroke="#383838"/>').join('');
+  const end=coords.at(-1);
+  el('fearTrend').innerHTML='<svg viewBox="0 0 310 130" role="img" aria-label="近 30 日恐懼與貪婪指數走勢，範圍 0 到 100">'+labels+
+    '<polyline fill="none" stroke="#f5bc6b" stroke-width="2.5" points="'+coords.map(x=>x.join(',')).join(' ')+'"/><circle cx="'+end[0]+'" cy="'+end[1]+'" r="4" fill="#f5bc6b"/>'+
+    '<text x="32" y="125">'+new Date(values[0][0]*1000).toISOString().slice(5,10)+'</text><text x="264" y="125">'+new Date(values.at(-1)[0]*1000).toISOString().slice(5,10)+'</text></svg>';
+}
+function marketStatus(){
+  if(!lastMarket){el('status').textContent='Binance 等待連線 · 歷史快照 '+asOf;return;}
+  const stale=Date.now()-lastMarket>25000;
+  el('status').textContent=(stale?'行情延遲，保留上次資料':socket?.readyState===1?'Binance 串流':'Binance 定時更新')+' · '+clock(lastMarket)+'（台灣時間）';
+}
+function recordQuote(symbol,price,change,stamp){
+  const name=symbol.endsWith('USDT')?symbol.slice(0,-4):'';
+  if(!names.includes(name)||!(price>0)||!Number.isFinite(change)||!Number.isFinite(stamp))return;
+  if((quoteMap.get(name)?.stamp||0)>stamp)return;
+  quoteMap.set(name,{name,price,change,stamp});lastMarket=Math.max(lastMarket,stamp);
+  if(quoteMap.size===names.length&&Date.now()-lastPaint>950){
+    lastPaint=Date.now();paintQuotes(names.map(name=>quoteMap.get(name)),true);marketStatus();
+  }
+}
+async function tickers(){
+  try {
+    const response=await get(spot+'/ticker/24hr?symbols='+encodeURIComponent(JSON.stringify(names.map(n=>n+'USDT'))));
+    response.forEach(x=>recordQuote(x.symbol,+x.lastPrice,+x.priceChangePercent,+x.closeTime));
+    if(quoteMap.size===names.length)paintQuotes(names.map(name=>quoteMap.get(name)),true);
+  }catch{}
+  marketStatus();
+}
+function connect(){
+  if(document.hidden||socket?.readyState===0||socket?.readyState===1)return;
+  try{
+    socket=new WebSocket('wss://data-stream.binance.vision/stream?streams='+names.map(n=>n.toLowerCase()+'usdt@ticker').join('/'));
+    socket.onopen=()=>{retries=0;marketStatus();};
+    socket.onmessage=event=>{
+      try{const d=JSON.parse(event.data).data;recordQuote(d.s,+d.c,+d.P,+d.E);}catch{}
+    };
+    socket.onerror=()=>socket.close();
+    socket.onclose=()=>{marketStatus();setTimeout(connect,Math.min(60000,2000*2**Math.min(retries++,5)));};
+  }catch{}
+}
+async function refreshCandle(){
+  const coin=el('symbol').value, interval=el('interval').value, key=coin+':'+interval;
+  if(pendingCandle===key)return;
+  pendingCandle=key;const id=++selectionRequest;
+  try {
+    const prior=liveSeries.get(key)||series[interval][coin];
+    const step={'1d':86400,'4h':14400,'1h':3600,'15m':900}[interval];
+    const limit=Math.max(4,Math.min(1000,Math.ceil((Date.now()/1000-prior.at(-1).time)/step)+2));
+    const rows=await get(spot+'/klines?symbol='+coin+'USDT&interval='+interval+'&limit='+limit);
+    if(id!==selectionRequest||!following||timer||coin!==el('symbol').value||interval!==el('interval').value)return;
+    const firstNew=rows[0][0]/1000;
+    const merged=new Map((firstNew>prior.at(-1).time+step?[]:prior).map(b=>[b.time,b]));
+    for(const r of rows){
+      if(!Array.isArray(r)||!(+r[4]>0))continue;
+      merged.set(r[0]/1000,{time:r[0]/1000,open:+r[1],high:+r[2],low:+r[3],close:+r[4],volume:+r[5],quote:+r[7],buy:+r[9],end:r[6]});
+    }
+    selected=[...merged.values()].sort((a,b)=>a.time-b.time).map((b,i,list)=>({...b,ret:i?b.close/list[i-1].close-1:b.ret}));
+    liveSeries.set(key,selected);
+    maShort=sma(selected,20);maLong=sma(selected,60);
+    el('seek').max=selected.length-1;el('seek').value=selected.length-1;
+    render(false);
+    const current=selected.at(-1);
+    el('source').textContent='Binance Spot · '+clock(Date.now())+'（台灣時間） · '+(current.end>Date.now()?'末根尚未收盤，指標含暫定值':'末根已收盤');
+  }catch{} finally {if(id===selectionRequest)pendingCandle=null;}
+}
+function refreshLiveSelection(){depth();refreshCandle();}
+el('liveMode').onclick=()=>{choose();refreshLiveSelection();};
+function recurring(fn,ms){setInterval(()=>{if(!document.hidden)fn();},ms);}
+connect();tickers();refreshLiveSelection();
+recurring(()=>{if(Date.now()-lastMarket>8000)tickers();},5000);
+recurring(()=>{if(following)refreshCandle();},5000);
+recurring(depth,5000);
+recurring(()=>{marketOverview();rankings();},60000);
+recurring(refreshNews,60000);
+recurring(external,900000);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden){if(!socket||socket.readyState>1)connect();tickers();refreshLiveSelection();refreshNews();}
+});
 
 })().catch(error=>{document.getElementById('status').textContent='歷史資料載入失敗，請重新整理。'; console.error(error);});

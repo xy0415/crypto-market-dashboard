@@ -27,3 +27,4 @@ main{padding-top:18px}#risk{margin-bottom:9px}header strong{letter-spacing:.08em
 @media(max-width:650px){.risk-plots{grid-template-columns:1fr}}
 
 .risk-plots>div{min-width:0}#holdingEquity,#holdingDrawdown,#chart{overflow:hidden}
+#fearTrend svg{display:block;width:100%;max-height:180px;overflow:visible}#fearTrend text{font:10px system-ui;fill:#c0c7c3}.breadth-visual{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:16px;margin-bottom:14px}.breadth-ring{width:108px;aspect-ratio:1;border-radius:50%;display:grid;place-items:center;background:conic-gradient(#58e3ac 0 var(--up),#b7b7b7 var(--up) var(--flat),#ff818b var(--flat) 100%)}.breadth-ring b{display:grid;place-items:center;background:#101010;border-radius:50%;width:76%;height:76%}
