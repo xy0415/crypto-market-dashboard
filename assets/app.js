@@ -132,16 +132,16 @@ function aiScore(c){
 FD.aiScore = aiScore;
 
 /* ---------- chart helpers ---------- */
-const AXIS = {axisLine:{lineStyle:{color:"#2a3449"}},axisLabel:{color:"#8b96ad",fontSize:11},
-              splitLine:{lineStyle:{color:"rgba(42,52,73,.55)"}}};
+const AXIS = {axisLine:{lineStyle:{color:"#d8d9da"}},axisLabel:{color:"#767a7e",fontSize:11},
+              splitLine:{lineStyle:{color:"rgba(0,0,0,.07)"}}};
 FD.AXIS = AXIS;
 function echart(el, option){
   if(!el || !window.echarts) return null;
   const ch = echarts.init(el, null, {renderer:"canvas"});
   ch.setOption(Object.assign({backgroundColor:"transparent",
     textStyle:{fontFamily:"inherit"}, animationDuration:700,
-    tooltip:{trigger:"axis",backgroundColor:"#161c2a",borderColor:"#2a3449",
-             textStyle:{color:"#e8edf6",fontSize:12.5}}}, option));
+    tooltip:{trigger:"axis",backgroundColor:"#111214",borderColor:"#d8d9da",
+             textStyle:{color:"#ffffff",fontSize:12.5}}}, option));
   FD.charts.push(ch);
   return ch;
 }
@@ -161,10 +161,10 @@ function disposeCharts(){ FD.charts.forEach(c=>{try{c.dispose()}catch(e){}}); FD
 
 /* ---------- shared UI builders ---------- */
 const CAT = FD.CAT = {
-  tw:{name:"台股",color:"#f6465d",icon:"🇹🇼"}, us:{name:"美股",color:"#4f8cff",icon:"🇺🇸"},
-  index:{name:"全球指數",color:"#38bdf8",icon:"🌐"}, crypto:{name:"加密貨幣",color:"#f7931a",icon:"₿"},
-  bonds:{name:"債券利率",color:"#a78bfa",icon:"🏦"}, futures:{name:"期貨商品",color:"#e8b93e",icon:"🛢️"},
-  fx:{name:"外匯",color:"#2dd4bf",icon:"💱"}, macro:{name:"總經指標",color:"#34d399",icon:"🏛️"},
+  tw:{name:"台股",color:"#111214",icon:"🇹🇼"}, us:{name:"美股",color:"#3a3a3c",icon:"🇺🇸"},
+  index:{name:"全球指數",color:"#8a8a8e",icon:"🌐"}, crypto:{name:"加密貨幣",color:"#6e6e73",icon:"₿"},
+  bonds:{name:"債券利率",color:"#9a9aa0",icon:"🏦"}, futures:{name:"期貨商品",color:"#3a3a3c",icon:"🛢️"},
+  fx:{name:"外匯",color:"#55555a",icon:"💱"}, macro:{name:"總經指標",color:"#2c2c2e",icon:"🏛️"},
 };
 function kpiCard(sym, label){
   const row=FD.bySym[sym], q=FD.quotes[sym];
@@ -197,8 +197,8 @@ function heatTiles(syms){
     const p=q?.chgPct??0, a=Math.min(Math.abs(p)/4,1);
     const base=p>0? "246,70,93" : p<0? "14,203,129" : "139,150,173";
     const bg=document.body.classList.contains("intl")&&p!==0
-      ? `rgba(${p>0?"14,203,129":"246,70,93"},${0.14+a*0.55})`
-      : `rgba(${base},${0.14+a*0.55})`;
+      ? `rgba(${p>0?"14,203,129":"246,70,93"},${0.10+a*0.38})`
+      : `rgba(${base},${0.10+a*0.38})`;
     return `<div class="tile" style="background:${bg}" onclick="location.hash='#/asset/${encodeURIComponent(s)}'">
       <b>${esc(row.name)}</b><small>${esc(s)} · ${q?fmt.num(q.price):"—"}</small>
       <span class="pct">${fmt.pct(p)}</span></div>`;}).join("")}</div>`;
@@ -270,6 +270,32 @@ FD.pages.overview = {
         <p class="sub">Binance 現貨串流 · 點擊進加密貨幣頁</p>
         <div id="ovCrypto" class="loading">連線 Binance…</div></div>
     </div>
+
+    <h2 class="sectionTitle">市場全景 <small>Market Panorama · 307 標的即時分布</small></h2>
+    <div class="grid g4">
+      <div class="card aiBox span2"><h3>跨資產軌道圖 <span class="badge">ORBIT</span></h3>
+        <p class="sub">每個點 = 一個標的 · 角度 = 分類 · 半徑 = 漲跌幅度 · 紅漲綠跌</p>
+        <div id="ovOrbit" class="chart" style="height:360px"></div>
+        <div class="src"><span>Yahoo Finance · 更新於 ${fmt.date(FD.quotesAt)}（台北）</span></div></div>
+      <div class="card"><h3>市場廣度 <span class="badge">BREADTH</span></h3>
+        <p class="sub">100 格 = 全部追蹤標的漲跌比例</p>
+        <div id="ovWaffle"></div>
+        <div id="ovBreadthStrip" style="margin-top:14px"></div></div>
+      <div class="card"><h3>分類權重 <span class="badge">DONUT</span></h3>
+        <p class="sub">各分類追蹤標的數占比</p>
+        <div id="ovDonut" class="chart" style="height:250px"></div>
+        <div id="ovDonutLegend" class="legend"></div></div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><h3>漲跌 × 52 週位置泡泡圖 <span class="badge">BUBBLE</span></h3>
+        <p class="sub">橫軸 = 今日漲跌 · 縱軸 = 價格在 52 週區間位置 · 泡泡大小 = 漲跌幅度</p>
+        <div id="ovBubble" class="chart"></div>
+        ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+      <div class="card"><h3>分類動能條 <span class="badge">MOMENTUM</span></h3>
+        <p class="sub">各分類平均漲跌與上漲家數占比</p>
+        <div id="ovCatBars"></div>
+        ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+    </div>
     <h2 class="sectionTitle">資產分類 <small>每個分類有獨立頁面與完整資料</small></h2>
     <div class="grid g4" id="catGrid"></div>
     <div class="grid g2" style="margin-top:14px">
@@ -286,14 +312,14 @@ FD.pages.overview = {
         <div id="ovNews" class="loading">載入新聞…</div></div>
     </div>`;
     const cats=[
-      ["stocks","📈","股市","台股全市場、美股、全球指數與 ETF，含估值與排行","#4f8cff"],
-      ["crypto","₿","加密貨幣","現貨、合約資金費率、DeFi、穩定幣、鏈上與情緒","#f7931a"],
-      ["bonds","🏦","債券與利率","殖利率曲線、信用利差、債券 ETF、Fed 利率","#a78bfa"],
-      ["futures","🛢️","期貨與商品","股指、能源、金屬、農產品期貨與 COT 持倉","#e8b93e"],
-      ["fx","💱","外匯","主要貨幣對、交叉匯率、貨幣強弱與台幣匯率","#2dd4bf"],
-      ["macro","🏛️","總經指標","通膨、就業、GDP、M2、Fed 資產負債表","#34d399"],
-      ["sentiment","🧭","情緒與新聞","VIX 家族、恐懼貪婪、預測市場與財經新聞","#f472b6"],
-      ["backtest","🧪","深度回測","多資產多策略回測、績效風險分析與參數掃描","#22d3ee"],
+      ["stocks","📈","股市","台股全市場、美股、全球指數與 ETF，含估值與排行","#3a3a3c"],
+      ["crypto","₿","加密貨幣","現貨、合約資金費率、DeFi、穩定幣、鏈上與情緒","#6e6e73"],
+      ["bonds","🏦","債券與利率","殖利率曲線、信用利差、債券 ETF、Fed 利率","#9a9aa0"],
+      ["futures","🛢️","期貨與商品","股指、能源、金屬、農產品期貨與 COT 持倉","#3a3a3c"],
+      ["fx","💱","外匯","主要貨幣對、交叉匯率、貨幣強弱與台幣匯率","#55555a"],
+      ["macro","🏛️","總經指標","通膨、就業、GDP、M2、Fed 資產負債表","#2c2c2e"],
+      ["sentiment","🧭","情緒與新聞","VIX 家族、恐懼貪婪、預測市場與財經新聞","#c7c7cc"],
+      ["backtest","🧪","深度回測","多資產多策略回測、績效風險分析與參數掃描","#111214"],
     ];
     $("#catGrid").innerHTML = cats.map(([id,icon,name,desc,color])=>`
       <div class="card catCard" style="--kc:${color}" onclick="location.hash='#/${id}'">
@@ -321,21 +347,113 @@ FD.pages.overview = {
         <tbody>${data.map(d=>`<tr class="rowLink" onclick="location.hash='#/crypto'"><td class="name"><b>${d.symbol.replace("USDT","")}</b></td>
         <td>${fmt.num(+d.lastPrice)}</td><td>${pill(+d.priceChangePercent)}</td><td>${fmt.money(+d.quoteVolume)}</td></tr>`).join("")}</tbody></table></div>`;
     }catch(e){ const b=$("#ovCrypto"); if(b) b.innerHTML=`<div class="err">Binance 連線失敗：${esc(e.message)}</div>`; }
+    drawShowcase();
     drawCurve($("#ovCurve"), $("#ovCurveSrc"));
     loadNews($("#ovNews"), 6);
   }
 };
+
+
+/* ---------- overview showcase charts ---------- */
+function drawShowcase(){
+  const rows=FD.universe.map(r=>({r,q:FD.quotes[r.sym]})).filter(x=>x.q?.chgPct!=null);
+  if(!rows.length) return;
+  const upC=getComputedStyle(document.body).getPropertyValue("--up").trim()||"#d92d42";
+  const dnC=getComputedStyle(document.body).getPropertyValue("--down").trim()||"#0a9d6c";
+  const catIds=["tw","us","index","bonds","futures","fx"];
+  const catName={tw:"台股",us:"美股",index:"指數",bonds:"債券",futures:"期貨",fx:"外匯"};
+  const byCat={}; rows.forEach(x=>{(byCat[x.r.cat]??=[]).push(x);});
+  /* orbit polar scatter */
+  const orbitEl=$("#ovOrbit");
+  if(orbitEl){
+    const data=rows.filter(x=>catIds.includes(x.r.cat)).map(x=>({
+      value:[Math.min(Math.abs(x.q.chgPct),8), catIds.indexOf(x.r.cat)],
+      name:x.r.name, chg:x.q.chgPct,
+      itemStyle:{color:x.q.chgPct>=0?upC:dnC, opacity:.75},
+      symbolSize:4+Math.min(Math.abs(x.q.chgPct),8)*1.6}));
+    echart(orbitEl,{tooltip:{trigger:"item",formatter:p=>`${p.data.name}<br>${fmt.pct(p.data.chg)}`},
+      polar:{radius:["16%","80%"],center:["50%","52%"]},
+      angleAxis:{type:"category",data:catIds.map(c=>catName[c]),startAngle:90,
+        axisLabel:{color:"#d8d8da",fontSize:12,fontWeight:600},
+        axisLine:{lineStyle:{color:"rgba(255,255,255,.25)"}},
+        splitLine:{lineStyle:{color:"rgba(255,255,255,.10)",type:"dotted"}}},
+      radiusAxis:{max:8,axisLabel:{color:"#8a8a8e",fontSize:10,formatter:v=>v+"%"},
+        splitLine:{lineStyle:{color:"rgba(255,255,255,.16)",type:"dotted"}},
+        axisLine:{show:false}},
+      series:[{type:"scatter",coordinateSystem:"polar",data,animationDelay:i=>i*3}]});
+  }
+  /* waffle breadth */
+  const up=rows.filter(x=>x.q.chgPct>0.05).length, dn=rows.filter(x=>x.q.chgPct<-0.05).length;
+  const flat=rows.length-up-dn;
+  const wUp=Math.round(up/rows.length*100), wDn=Math.round(dn/rows.length*100), wFlat=100-wUp-wDn;
+  const wf=$("#ovWaffle");
+  if(wf) wf.innerHTML=`<div style="display:grid;grid-template-columns:repeat(10,1fr);gap:5px">${
+    [...Array(wUp).fill(upC),...Array(wFlat).fill("#d8d9da"),...Array(wDn).fill(dnC)]
+    .map(c=>`<span style="aspect-ratio:1;border-radius:50%;background:${c}"></span>`).join("")}</div>
+    <div class="legend"><span><i style="background:${upC}"></i>上漲 ${up}（${wUp}%）</span>
+    <span><i style="background:#d8d9da"></i>持平 ${flat}</span>
+    <span><i style="background:${dnC}"></i>下跌 ${dn}（${wDn}%）</span></div>`;
+  const strip=$("#ovBreadthStrip");
+  if(strip) strip.innerHTML=catIds.filter(c=>byCat[c]?.length).map(c=>{
+    const a=byCat[c], u=a.filter(x=>x.q.chgPct>0).length;
+    const pct=Math.round(u/a.length*100);
+    return `<div class="barRow"><span>${catName[c]}</span>
+      <span class="track"><span class="fill" style="left:0;width:${pct}%;background:#111214"></span></span>
+      <span class="val">${pct}% 上漲</span></div>`;}).join("");
+  /* donut category weight */
+  const greys=["#111214","#3a3a3c","#55555a","#6e6e73","#8a8a8e","#9a9aa0","#c7c7cc","#e0e0e2"];
+  const donutData=catIds.filter(c=>byCat[c]?.length).map((c,i)=>({name:catName[c],value:byCat[c].length,itemStyle:{color:greys[i%8]}}));
+  const dnEl=$("#ovDonut");
+  if(dnEl) echart(dnEl,{tooltip:{trigger:"item",formatter:p=>`${p.name}：${p.value} 檔（${p.percent}%）`},
+    title:{text:String(rows.length),subtext:"追蹤標的",left:"center",top:"38%",
+      textStyle:{fontSize:30,fontWeight:800,color:"#111214"},subtextStyle:{color:"#767a7e",fontSize:12}},
+    series:[{type:"pie",radius:["58%","82%"],center:["50%","50%"],data:donutData,
+      label:{show:false},itemStyle:{borderColor:"#fff",borderWidth:2,borderRadius:6},
+      emphasis:{scaleSize:5}}]});
+  const lg=$("#ovDonutLegend");
+  if(lg) lg.innerHTML=donutData.map(d=>`<span><i style="background:${d.itemStyle.color}"></i>${d.name} ${d.value}</span>`).join("");
+  /* bubble: chg vs 52w position */
+  const bb=$("#ovBubble");
+  if(bb){
+    const data=rows.filter(x=>x.q.hi52>x.q.lo52).map(x=>({
+      value:[+x.q.chgPct.toFixed(2), +(((x.q.price-x.q.lo52)/(x.q.hi52-x.q.lo52))*100).toFixed(1)],
+      name:x.r.name, itemStyle:{color:x.q.chgPct>=0?upC:dnC,opacity:.55},
+      symbolSize:5+Math.min(Math.abs(x.q.chgPct),10)*2.2}));
+    echart(bb,{tooltip:{trigger:"item",formatter:p=>`${p.data.name}<br>今日 ${fmt.pct(p.value[0])} · 52週位置 ${p.value[1]}%`},
+      grid:{left:44,right:18,top:26,bottom:36},
+      xAxis:{type:"value",name:"今日漲跌 %",nameTextStyle:{color:"#767a7e"},...AXIS,
+        splitLine:{lineStyle:{color:"rgba(0,0,0,.07)"}}},
+      yAxis:{type:"value",min:0,max:100,name:"52週位置 %",nameTextStyle:{color:"#767a7e"},...AXIS},
+      series:[{type:"scatter",data,animationDelay:i=>i*2,
+        markLine:{silent:true,symbol:"none",label:{show:false},
+          lineStyle:{color:"#111214",type:"dashed",opacity:.5},
+          data:[{xAxis:0},{yAxis:50}]}}]});
+  }
+  /* category momentum bars */
+  const cb=$("#ovCatBars");
+  if(cb){
+    const stats=catIds.filter(c=>byCat[c]?.length).map(c=>{
+      const a=byCat[c], avg=a.reduce((t,x)=>t+x.q.chgPct,0)/a.length;
+      return {c,avg,n:a.length};}).sort((a,b)=>b.avg-a.avg);
+    const max=Math.max(...stats.map(s=>Math.abs(s.avg)),0.5);
+    cb.innerHTML=stats.map(s=>`<div class="barRow" style="grid-template-columns:64px 1fr 92px;margin:11px 0">
+      <span><b>${catName[s.c]}</b> <small style="color:var(--faint)">${s.n}檔</small></span>
+      <span class="track" style="height:18px"><span class="fill" style="left:${s.avg<0?50-Math.abs(s.avg)/max*50:50}%;width:${Math.abs(s.avg)/max*50}%;background:${s.avg>=0?upC:dnC}"></span>
+      <span style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(0,0,0,.25)"></span></span>
+      <span class="val ${cls(s.avg)}">${fmt.pct(s.avg)}</span></div>`).join("");
+  }
+}
 
 async function drawCurve(el, srcEl){
   try{
     const d=await localJSON("curve.json");
     const rows=d.rows; if(!rows.length) throw new Error("無資料");
     const pick=(back)=>rows[Math.max(0,rows.length-1-back)];
-    const series=[[rows.at(-1),"最新 "+rows.at(-1).date,"#22d3ee",3],
-                  [pick(21),"約1個月前 "+pick(21).date,"#a78bfa",2],
-                  [pick(250),"約1年前 "+pick(250).date,"#5c677d",2]]
+    const series=[[rows.at(-1),"最新 "+rows.at(-1).date,"#111214",3],
+                  [pick(21),"約1個月前 "+pick(21).date,"#9a9aa0",2],
+                  [pick(250),"約1年前 "+pick(250).date,"#9a9a9a",2]]
       .filter((x,i,a)=>i===0||x[0].date!==a[0][0].date);
-    echart(el,{legend:{textStyle:{color:"#8b96ad"},top:0},
+    echart(el,{legend:{textStyle:{color:"#767a7e"},top:0},
       xAxis:{type:"category",data:d.tenors,...AXIS},
       yAxis:{type:"value",scale:true,axisLabel:{...AXIS.axisLabel,formatter:"{value}%"},splitLine:AXIS.splitLine},
       series:series.map(([row,name,color,w])=>({name,type:"line",smooth:true,symbol:"circle",symbolSize:6,
@@ -464,7 +582,7 @@ FD.pages.bonds = {
     }catch(e){ $("#debtBox").innerHTML=`<div class="err">債務資料載入失敗：${esc(e.message)}</div>`; }
   }
 };
-const FRED_COLORS=["#22d3ee","#f7931a","#a78bfa","#34d399","#f472b6","#e8b93e"];
+const FRED_COLORS=["#111214","#6e6e73","#9a9aa0","#3a3a3c","#c7c7cc","#55555a"];
 async function fredChart(el, ids, srcEl, unit="", transform=null){
   try{
     const d=await localJSON("fred.json");
@@ -475,11 +593,11 @@ async function fredChart(el, ids, srcEl, unit="", transform=null){
         lineStyle:{width:2,color:FRED_COLORS[i%6]},itemStyle:{color:FRED_COLORS[i%6]},
         data:dates.map((dt,j)=>[dt,values[j]])};
     });
-    echart(el,{legend:{textStyle:{color:"#8b96ad",fontSize:11},top:0,type:"scroll"},
+    echart(el,{legend:{textStyle:{color:"#767a7e",fontSize:11},top:0,type:"scroll"},
       xAxis:{type:"time",...AXIS},
       yAxis:{type:"value",scale:true,axisLabel:{...AXIS.axisLabel,formatter:"{value}"+unit},splitLine:AXIS.splitLine},
-      dataZoom:[{type:"inside"},{type:"slider",height:18,bottom:0,borderColor:"#2a3449",
-        fillerColor:"rgba(34,211,238,.15)",textStyle:{color:"#8b96ad"}}],
+      dataZoom:[{type:"inside"},{type:"slider",height:18,bottom:0,borderColor:"#d8d9da",
+        fillerColor:"rgba(0,0,0,.08)",textStyle:{color:"#767a7e"}}],
       grid:{left:8,right:14,top:34,bottom:44,containLabel:true},series});
     if(srcEl) srcEl.innerHTML=srcLine(`FRED · 更新於 ${fmt.date(d.updated_at)} · 最新值 ${ids.map(id=>d.series[id]?d.series[id].values.at(-1):"—").join(" / ")}`,"snap","每日快照");
     return d;
@@ -550,7 +668,7 @@ FD.pages.fx = {
       .sort((a,b)=>b.v-a.v);
     const max=Math.max(...strength.map(s=>Math.abs(s.v)),0.1);
     $("#fxStrength").innerHTML=strength.map(s=>`<div class="barRow"><span>${s.name}</span>
-      <span class="track"><span class="fill" style="left:${s.v<0?50-Math.abs(s.v)/max*50:50}%;width:${Math.abs(s.v)/max*50}%;background:${s.v>=0?"#2dd4bf":"#f472b6"}"></span></span>
+      <span class="track"><span class="fill" style="left:${s.v<0?50-Math.abs(s.v)/max*50:50}%;width:${Math.abs(s.v)/max*50}%;background:${s.v>=0?"#55555a":"#c7c7cc"}"></span></span>
       <span class="val">${fmt.pct(s.v)}</span></div>`).join("");
     try{
       const d=await fetchJSON("https://api.frankfurter.dev/v1/latest?base=USD",{ttl:3600000});
@@ -598,14 +716,14 @@ FD.pages.macro = {
     const lastVal=id=>S(id)?.values.at(-1), lastDate=id=>S(id)?.dates.at(-1);
     const cpi=S("CPIAUCSL");
     const cpiYoY=cpi? (cpi.values.at(-1)/cpi.values.at(-13)-1)*100 : null;
-    const kpis=[["CPI 年增率",cpiYoY,"%","#f472b6",lastDate("CPIAUCSL")],
-      ["失業率",lastVal("UNRATE"),"%","#34d399",lastDate("UNRATE")],
-      ["聯邦基金利率",lastVal("DFF"),"%","#22d3ee",lastDate("DFF")],
-      ["10年公債殖利率",lastVal("DGS10"),"%","#a78bfa",lastDate("DGS10")],
-      ["高收益債利差",lastVal("BAMLH0A0HYM2"),"%","#e8b93e",lastDate("BAMLH0A0HYM2")],
-      ["M2 貨幣供給",lastVal("M2SL"),"十億$","#4f8cff",lastDate("M2SL")],
-      ["密大消費者信心",lastVal("UMCSENT"),"","#2dd4bf",lastDate("UMCSENT")],
-      ["30年房貸利率",lastVal("MORTGAGE30US"),"%","#f7931a",lastDate("MORTGAGE30US")]];
+    const kpis=[["CPI 年增率",cpiYoY,"%","#c7c7cc",lastDate("CPIAUCSL")],
+      ["失業率",lastVal("UNRATE"),"%","#2c2c2e",lastDate("UNRATE")],
+      ["聯邦基金利率",lastVal("DFF"),"%","#111214",lastDate("DFF")],
+      ["10年公債殖利率",lastVal("DGS10"),"%","#9a9aa0",lastDate("DGS10")],
+      ["高收益債利差",lastVal("BAMLH0A0HYM2"),"%","#3a3a3c",lastDate("BAMLH0A0HYM2")],
+      ["M2 貨幣供給",lastVal("M2SL"),"十億$","#3a3a3c",lastDate("M2SL")],
+      ["密大消費者信心",lastVal("UMCSENT"),"","#55555a",lastDate("UMCSENT")],
+      ["30年房貸利率",lastVal("MORTGAGE30US"),"%","#6e6e73",lastDate("MORTGAGE30US")]];
     $("#macroKpi").innerHTML=kpis.map(([name,v,unit,color,date])=>`
       <div class="card kpi" style="--kc:${color}"><div class="label"><span>${name}</span></div>
       <div class="value">${v!=null?fmt.num(v):"—"}<small style="font-size:12px;color:var(--muted)"> ${unit}</small></div>
@@ -657,9 +775,9 @@ FD.pages.sentiment = {
       const fng=await fetchJSON("https://api.alternative.me/fng/?limit=365",{ttl:600000}).catch(()=>null);
       const f0=fng?.data?.[0];
       $("#sentKpi").innerHTML=[
-        ["VIX 恐慌指數",S("VIX"),"#f472b6",D("VIX")],["VVIX（VIX 的波動）",S("VVIX"),"#a78bfa",D("VVIX")],
-        ["SKEW 尾部風險",S("SKEW"),"#e8b93e",D("SKEW")],
-        ["加密恐懼貪婪",f0?+f0.value:null,"#f7931a",f0?.value_classification||""],
+        ["VIX 恐慌指數",S("VIX"),"#c7c7cc",D("VIX")],["VVIX（VIX 的波動）",S("VVIX"),"#9a9aa0",D("VVIX")],
+        ["SKEW 尾部風險",S("SKEW"),"#3a3a3c",D("SKEW")],
+        ["加密恐懼貪婪",f0?+f0.value:null,"#6e6e73",f0?.value_classification||""],
       ].map(([name,v,color,note])=>`<div class="card kpi" style="--kc:${color}">
         <div class="label"><span>${name}</span></div>
         <div class="value">${v!=null?fmt.num(v,1):"—"}</div>
@@ -668,15 +786,15 @@ FD.pages.sentiment = {
       echart($("#vixTerm"),{xAxis:{type:"category",data:term.map(t=>t[0]),...AXIS},
         yAxis:{type:"value",scale:true,...AXIS},
         series:[{type:"line",data:term.map(t=>t[1]),smooth:true,symbolSize:9,
-          lineStyle:{width:3,color:"#f472b6"},itemStyle:{color:"#f472b6"},
-          label:{show:true,color:"#e8edf6",formatter:p=>fmt.num(p.value,1)},
+          lineStyle:{width:3,color:"#c7c7cc"},itemStyle:{color:"#c7c7cc"},
+          label:{show:true,color:"#111214",formatter:p=>fmt.num(p.value,1)},
           areaStyle:{color:"rgba(244,114,182,.12)"}}]});
       $("#vixTermSrc").innerHTML=srcLine("CBOE · 最新 "+D("VIX"),"snap","每日快照");
-      echart($("#vixHist"),{legend:{textStyle:{color:"#8b96ad"},top:0},
+      echart($("#vixHist"),{legend:{textStyle:{color:"#767a7e"},top:0},
         xAxis:{type:"time",...AXIS},
         yAxis:[{type:"value",scale:true,...AXIS},{type:"value",scale:true,...AXIS}],
         dataZoom:[{type:"inside"}],grid:{left:8,right:8,top:34,bottom:30,containLabel:true},
-        series:[["VIX","#f472b6",0],["SKEW","#e8b93e",1]].map(([n,c,ax])=>({
+        series:[["VIX","#c7c7cc",0],["SKEW","#3a3a3c",1]].map(([n,c,ax])=>({
           name:n,type:"line",showSymbol:false,yAxisIndex:ax,
           lineStyle:{width:1.6,color:c},itemStyle:{color:c},
           data:d.series[n].dates.map((dt,i)=>[dt,d.series[n].values[i]])}))});
@@ -685,12 +803,12 @@ FD.pages.sentiment = {
         const pts=fng.data.map(x=>[+x.timestamp*1000,+x.value]).reverse();
         echart($("#fngChart"),{xAxis:{type:"time",...AXIS},
           yAxis:{type:"value",min:0,max:100,...AXIS},
-          visualMap:{show:false,pieces:[{lte:25,color:"#f6465d"},{gt:25,lte:45,color:"#f7931a"},
-            {gt:45,lte:55,color:"#e8b93e"},{gt:55,lte:75,color:"#a3e635"},{gt:75,color:"#0ecb81"}]},
+          visualMap:{show:false,pieces:[{lte:25,color:"#f6465d"},{gt:25,lte:45,color:"#6e6e73"},
+            {gt:45,lte:55,color:"#3a3a3c"},{gt:55,lte:75,color:"#a3e635"},{gt:75,color:"#0ecb81"}]},
           series:[{type:"line",data:pts,showSymbol:false,smooth:true,lineStyle:{width:2},
             areaStyle:{opacity:.12},
-            markLine:{silent:true,symbol:"none",label:{color:"#8b96ad"},
-              lineStyle:{color:"#2a3449",type:"dashed"},
+            markLine:{silent:true,symbol:"none",label:{color:"#767a7e"},
+              lineStyle:{color:"#d8d9da",type:"dashed"},
               data:[{yAxis:25,name:"極度恐懼"},{yAxis:75,name:"極度貪婪"}]}}]});
         $("#fngSrc").innerHTML=srcLine("Alternative.me · 今日 "+f0.value+"（"+f0.value_classification+"）","live","每日更新");
       }
@@ -806,21 +924,21 @@ async function renderAsset(el, sym){
     const ma20=IND.sma(c,20).slice(s), ma60=IND.sma(c,60).slice(s);
     const boll=IND.boll(c).up.slice(s), bollDn=IND.boll(c).dn.slice(s);
     echart($("#assetChart"),{
-      legend:{textStyle:{color:"#8b96ad",fontSize:11},top:0,data:["K線","MA20","MA60","布林上軌","布林下軌"]},
+      legend:{textStyle:{color:"#767a7e",fontSize:11},top:0,data:["K線","MA20","MA60","布林上軌","布林下軌"]},
       xAxis:{type:"category",data:D,...AXIS,axisLabel:{...AXIS.axisLabel,hideOverlap:true}},
       yAxis:[{type:"value",scale:true,...AXIS},{type:"value",scale:true,splitLine:{show:false},axisLabel:{show:false}}],
-      dataZoom:[{type:"inside",xAxisIndex:[0,1]},{type:"slider",height:18,bottom:0,borderColor:"#2a3449",
-        fillerColor:"rgba(34,211,238,.15)",textStyle:{color:"#8b96ad"}}],
+      dataZoom:[{type:"inside",xAxisIndex:[0,1]},{type:"slider",height:18,bottom:0,borderColor:"#d8d9da",
+        fillerColor:"rgba(0,0,0,.08)",textStyle:{color:"#767a7e"}}],
       grid:{left:8,right:14,top:36,bottom:46,containLabel:true},
       series:[
         {name:"成交量",type:"bar",yAxisIndex:1,xAxisIndex:0,
          data:V.map((v,i)=>({value:v,itemStyle:{color:(c[s+i]>=(c[s+i-1]??c[s+i])?up:dn)+"55"}}))},
         {name:"K線",type:"candlestick",data:D.map((_,i)=>[adjO[i],c[s+i],adjL[i],adjH[i]]),
          itemStyle:{color:up,color0:dn,borderColor:up,borderColor0:dn}},
-        {name:"MA20",type:"line",data:ma20,showSymbol:false,lineStyle:{width:1.4,color:"#e8b93e"},itemStyle:{color:"#e8b93e"}},
-        {name:"MA60",type:"line",data:ma60,showSymbol:false,lineStyle:{width:1.4,color:"#a78bfa"},itemStyle:{color:"#a78bfa"}},
-        {name:"布林上軌",type:"line",data:boll,showSymbol:false,lineStyle:{width:1,color:"#3d4a66",type:"dashed"},itemStyle:{color:"#3d4a66"}},
-        {name:"布林下軌",type:"line",data:bollDn,showSymbol:false,lineStyle:{width:1,color:"#3d4a66",type:"dashed"},itemStyle:{color:"#3d4a66"}},
+        {name:"MA20",type:"line",data:ma20,showSymbol:false,lineStyle:{width:1.4,color:"#3a3a3c"},itemStyle:{color:"#3a3a3c"}},
+        {name:"MA60",type:"line",data:ma60,showSymbol:false,lineStyle:{width:1.4,color:"#9a9aa0"},itemStyle:{color:"#9a9aa0"}},
+        {name:"布林上軌",type:"line",data:boll,showSymbol:false,lineStyle:{width:1,color:"#c7c7cc",type:"dashed"},itemStyle:{color:"#c7c7cc"}},
+        {name:"布林下軌",type:"line",data:bollDn,showSymbol:false,lineStyle:{width:1,color:"#c7c7cc",type:"dashed"},itemStyle:{color:"#c7c7cc"}},
       ]});
   };
   drawTF("1Y",252);
@@ -866,12 +984,12 @@ async function renderAsset(el, sym){
 
 /* ---------- navigation & router ---------- */
 const NAV=[
-  ["市場",[["overview","總覽","🏠","#22d3ee"],["stocks","股市","📈","#4f8cff"],
-           ["crypto","加密貨幣","₿","#f7931a"],["bonds","債券利率","🏦","#a78bfa"],
-           ["futures","期貨商品","🛢️","#e8b93e"],["fx","外匯","💱","#2dd4bf"]]],
-  ["分析",[["macro","總經指標","🏛️","#34d399"],["sentiment","情緒新聞","🧭","#f472b6"],
-           ["backtest","深度回測","🧪","#22d3ee"]]],
-  ["其他",[["sources","資料來源","📚","#8b96ad"]]],
+  ["市場",[["overview","總覽","🏠","#111214"],["stocks","股市","📈","#3a3a3c"],
+           ["crypto","加密貨幣","₿","#6e6e73"],["bonds","債券利率","🏦","#9a9aa0"],
+           ["futures","期貨商品","🛢️","#3a3a3c"],["fx","外匯","💱","#55555a"]]],
+  ["分析",[["macro","總經指標","🏛️","#2c2c2e"],["sentiment","情緒新聞","🧭","#c7c7cc"],
+           ["backtest","深度回測","🧪","#111214"]]],
+  ["其他",[["sources","資料來源","📚","#767a7e"]]],
 ];
 function buildNav(){
   $("#nav").innerHTML=NAV.map(([group,items])=>

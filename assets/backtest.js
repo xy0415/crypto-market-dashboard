@@ -402,7 +402,7 @@ function renderBtResults(el, r, title, opts){
   el.innerHTML=`
   <h2 class="sectionTitle">${esc(title)} <small>${r.dates[0]} ~ ${r.dates.at(-1)} · ${m.years.toFixed(1)} 年 · 成本 ${opts.costBps} bps</small></h2>
   <div class="grid g4">${kpis.map(([n,v,sign])=>`
-    <div class="card kpi" style="--kc:#22d3ee"><div class="label"><span>${n}</span></div>
+    <div class="card kpi" style="--kc:#111214"><div class="label"><span>${n}</span></div>
     <div class="value ${sign==null?"":cls(sign)}" style="font-size:21px">${v}</div></div>`).join("")}</div>
   <div class="card" style="margin-top:14px"><h3>權益曲線（log 尺度）</h3>
     <p class="sub">策略 vs 買入持有基準 · 初始資金 ${fmt.num(r.capital,0)}</p>
@@ -439,15 +439,15 @@ function renderBtResults(el, r, title, opts){
   const eqData=r.dates.map((d,i)=>[d,+(r.capital*m.equity[i+1]).toFixed(0)]);
   const benchEq=[1]; r.bench.forEach(x=>benchEq.push(benchEq.at(-1)*(1+x)));
   const benchData=r.dates.map((d,i)=>[d,+(r.capital*benchEq[i+1]).toFixed(0)]);
-  FD.echart($("#btEquity"),{legend:{textStyle:{color:"#8b96ad"},top:0},
+  FD.echart($("#btEquity"),{legend:{textStyle:{color:"#767a7e"},top:0},
     xAxis:{type:"time",...FD.AXIS},
     yAxis:{type:"log",...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,formatter:v=>fmt.vol(v)}},
     dataZoom:[{type:"inside"}],grid:{left:8,right:14,top:36,bottom:30,containLabel:true},
     series:[
-      {name:"策略",type:"line",data:eqData,showSymbol:false,lineStyle:{width:2.4,color:"#22d3ee"},
-       itemStyle:{color:"#22d3ee"},areaStyle:{color:"rgba(34,211,238,.10)"}},
+      {name:"策略",type:"line",data:eqData,showSymbol:false,lineStyle:{width:2.4,color:"#111214"},
+       itemStyle:{color:"#111214"},areaStyle:{color:"rgba(0,0,0,.10)"}},
       {name:"買入持有基準",type:"line",data:benchData,showSymbol:false,
-       lineStyle:{width:1.6,color:"#8b96ad",type:"dashed"},itemStyle:{color:"#8b96ad"}},
+       lineStyle:{width:1.6,color:"#767a7e",type:"dashed"},itemStyle:{color:"#767a7e"}},
     ]});
   FD.echart($("#btDD"),{xAxis:{type:"time",...FD.AXIS},
     yAxis:{type:"value",...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,formatter:"{value}%"}},
@@ -464,13 +464,13 @@ function renderBtResults(el, r, title, opts){
     rollSharpe.push([r.dates[i],+(sd?mean/sd*Math.sqrt(252):0).toFixed(2)]);
     rollVol.push([r.dates[i],+(sd*Math.sqrt(252)*100).toFixed(1)]);
   }
-  FD.echart($("#btRoll"),{legend:{textStyle:{color:"#8b96ad"},top:0},
+  FD.echart($("#btRoll"),{legend:{textStyle:{color:"#767a7e"},top:0},
     xAxis:{type:"time",...FD.AXIS},
     yAxis:[{type:"value",scale:true,...FD.AXIS},{type:"value",scale:true,...FD.AXIS}],
     dataZoom:[{type:"inside"}],grid:{left:8,right:8,top:34,bottom:30,containLabel:true},
     series:[
-      {name:"滾動夏普",type:"line",data:rollSharpe,showSymbol:false,lineStyle:{width:2,color:"#22d3ee"},itemStyle:{color:"#22d3ee"}},
-      {name:"滾動波動%",type:"line",data:rollVol,showSymbol:false,yAxisIndex:1,lineStyle:{width:1.6,color:"#e8b93e"},itemStyle:{color:"#e8b93e"}},
+      {name:"滾動夏普",type:"line",data:rollSharpe,showSymbol:false,lineStyle:{width:2,color:"#111214"},itemStyle:{color:"#111214"}},
+      {name:"滾動波動%",type:"line",data:rollVol,showSymbol:false,yAxisIndex:1,lineStyle:{width:1.6,color:"#3a3a3c"},itemStyle:{color:"#3a3a3c"}},
     ]});
   /* monthly heatmap */
   const years=[...new Set(Object.keys(m.monthly).map(k=>k.slice(0,4)))].sort();
@@ -483,21 +483,21 @@ function renderBtResults(el, r, title, opts){
     xAxis:{type:"category",data:["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"],...FD.AXIS,splitLine:{show:false}},
     yAxis:{type:"category",data:years,...FD.AXIS,splitLine:{show:false}},
     visualMap:{min:-12,max:12,calculable:false,orient:"horizontal",left:"center",bottom:0,
-      textStyle:{color:"#8b96ad"},inRange:{color:[dn,"#1c2436",up]}},
+      textStyle:{color:"#767a7e"},inRange:{color:[dn,"#eeeeef",up]}},
     grid:{left:8,right:14,top:10,bottom:52,containLabel:true},
     series:[{type:"heatmap",data:heatData,
-      label:{show:true,fontSize:10,color:"#e8edf6",formatter:p=>p.value[2]},
-      itemStyle:{borderColor:"#0b0e14",borderWidth:2,borderRadius:4}}]});
+      label:{show:true,fontSize:10,color:"#111214",formatter:p=>p.value[2]},
+      itemStyle:{borderColor:"#f6f6f6",borderWidth:2,borderRadius:4}}]});
   const yEntries=Object.entries(m.yearly).sort();
   const yBench=Object.entries(bm.yearly);
-  FD.echart($("#btYearly"),{legend:{textStyle:{color:"#8b96ad"},top:0},
+  FD.echart($("#btYearly"),{legend:{textStyle:{color:"#767a7e"},top:0},
     xAxis:{type:"category",data:yEntries.map(x=>x[0]),...FD.AXIS},
     yAxis:{type:"value",...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,formatter:"{value}%"}},
     grid:{left:8,right:14,top:36,bottom:26,containLabel:true},
     series:[
       {name:"策略",type:"bar",data:yEntries.map(x=>({value:+(x[1]*100).toFixed(1),
         itemStyle:{color:x[1]>=0?up:dn,borderRadius:[4,4,0,0]}})),
-       label:{show:true,position:"top",color:"#8b96ad",fontSize:10,formatter:p=>p.value+"%"}},
+       label:{show:true,position:"top",color:"#767a7e",fontSize:10,formatter:p=>p.value+"%"}},
       {name:"基準",type:"bar",data:yBench.map(x=>+(x[1]*100).toFixed(1)),
        itemStyle:{color:"rgba(139,150,173,.45)",borderRadius:[4,4,0,0]}},
     ]});
@@ -512,7 +512,7 @@ function renderBtResults(el, r, title, opts){
     grid:{left:8,right:14,top:16,bottom:44,containLabel:true},
     series:[{type:"bar",data:bins.map((v,i)=>({value:v,
       itemStyle:{color:(lo+i*width)>=0?up:dn,borderRadius:[3,3,0,0]}})),
-      markLine:{silent:true,symbol:"none",label:{color:"#fda4af",formatter:"VaR95"},
+      markLine:{silent:true,symbol:"none",label:{color:"#a11c2e",formatter:"VaR95"},
         lineStyle:{color:"#f6465d",type:"dashed"},
         data:[{xAxis:Math.max(0,Math.floor((m.var95-lo)/width))}]}}]});
   /* sweep */
@@ -532,10 +532,10 @@ function renderBtResults(el, r, title, opts){
       xAxis:{type:"category",data:fasts.map(f=>"快"+f),...FD.AXIS,splitLine:{show:false}},
       yAxis:{type:"category",data:slows.map(s2=>"慢"+s2),...FD.AXIS,splitLine:{show:false}},
       visualMap:{min:-0.2,max:1.4,calculable:false,orient:"horizontal",left:"center",bottom:0,
-        textStyle:{color:"#8b96ad"},inRange:{color:["#f6465d","#1c2436","#22d3ee"]}},
+        textStyle:{color:"#767a7e"},inRange:{color:["#f6465d","#eeeeef","#111214"]}},
       grid:{left:8,right:14,top:10,bottom:52,containLabel:true},
-      series:[{type:"heatmap",data,label:{show:true,fontSize:11,color:"#e8edf6"},
-        itemStyle:{borderColor:"#0b0e14",borderWidth:2,borderRadius:4}}]});
+      series:[{type:"heatmap",data,label:{show:true,fontSize:11,color:"#111214"},
+        itemStyle:{borderColor:"#f6f6f6",borderWidth:2,borderRadius:4}}]});
     $("#btSweepStatus").textContent="掃描完成（同期間、同成本）";
     sweepBtn.disabled=false;
   };

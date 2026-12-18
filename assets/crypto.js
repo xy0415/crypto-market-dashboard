@@ -65,22 +65,22 @@ FD.pages.crypto = {
       try{
         const g=await FD.fetchJSON("https://api.coingecko.com/api/v3/global",{ttl:300000});
         const d=g.data;
-        globalHtml=`<div class="card kpi" style="--kc:#f7931a"><div class="label"><span>加密總市值</span></div>
+        globalHtml=`<div class="card kpi" style="--kc:#6e6e73"><div class="label"><span>加密總市值</span></div>
           <div class="value">${fmt.money(d.total_market_cap.usd)}</div>
           <div class="delta ${cls(d.market_cap_change_percentage_24h_usd)}">${fmt.pct(d.market_cap_change_percentage_24h_usd)} (24h)</div></div>
-          <div class="card kpi" style="--kc:#e8b93e"><div class="label"><span>BTC 市占率</span></div>
+          <div class="card kpi" style="--kc:#3a3a3c"><div class="label"><span>BTC 市占率</span></div>
           <div class="value">${d.market_cap_percentage.btc.toFixed(1)}%</div>
           <div class="delta" style="color:var(--muted)">ETH ${d.market_cap_percentage.eth.toFixed(1)}%</div></div>`;
       }catch(e){}
       $("#cryptoKpi").innerHTML=["BTCUSDT","ETHUSDT"].map(s=>{const t=bySym[s];if(!t)return"";
-        return `<div class="card kpi" style="--kc:#f7931a"><div class="label"><span>${s.replace("USDT","/USDT")}</span><span class="badge live">LIVE</span></div>
+        return `<div class="card kpi" style="--kc:#6e6e73"><div class="label"><span>${s.replace("USDT","/USDT")}</span><span class="badge live">LIVE</span></div>
         <div class="value" id="kpi-${s}">${fmt.num(+t.lastPrice)}</div>
         <div class="delta ${cls(+t.priceChangePercent)}">${fmt.pct(+t.priceChangePercent)} (24h) · 成交 ${fmt.money(+t.quoteVolume)}</div></div>`;}).join("")+globalHtml;
       $("#cHeat").innerHTML=`<div class="tiles">${tickers.map(t=>{
         const p=+t.priceChangePercent,a=Math.min(Math.abs(p)/8,1);
         const intl=document.body.classList.contains("intl");
         const rgb=(p>0)!==intl? "246,70,93":"14,203,129";
-        return `<div class="tile" style="background:rgba(${rgb},${0.14+a*0.55})" data-sym="${t.symbol}">
+        return `<div class="tile" style="background:rgba(${rgb},${0.10+a*0.38})" data-sym="${t.symbol}">
           <b>${t.symbol.replace("USDT","")}</b><small>${fmt.num(+t.lastPrice)} USDT</small>
           <span class="pct">${fmt.pct(p)}</span></div>`;}).join("")}</div>`;
       $$("#cHeat .tile").forEach(tile=>tile.onclick=()=>{
@@ -133,7 +133,7 @@ FD.pages.crypto = {
       FD.echart($("#cgCat"),{tooltip:{formatter:p=>`${p.name}<br>市值 ${fmt.money(p.value)}<br>24h ${fmt.pct(p.data.chg)}`},
         series:[{type:"treemap",data,roam:false,nodeClick:false,breadcrumb:{show:false},
           label:{color:"#fff",fontSize:11,formatter:p=>p.name},
-          itemStyle:{borderColor:"#0b0e14",borderWidth:2,gapWidth:2}}]});
+          itemStyle:{borderColor:"#f6f6f6",borderWidth:2,gapWidth:2}}]});
       $("#cgCatSrc").innerHTML=FD.srcLine("CoinGecko categories","live","即時查詢");
     }catch(e){ $("#cgCat").innerHTML=`<div class="err">類別資料載入失敗：${esc(e.message)}</div>`; }
     /* --- Hyperliquid funding / OI --- */
@@ -204,8 +204,8 @@ FD.pages.crypto = {
         yAxis:{type:"category",inverse:true,data:top.map(c=>c.name),...FD.AXIS},
         grid:{left:8,right:20,top:10,bottom:10,containLabel:true},
         series:[{type:"bar",data:top.map(c=>c.tvl),
-          itemStyle:{color:"#f7931a",borderRadius:[0,6,6,0]},
-          label:{show:true,position:"right",color:"#8b96ad",formatter:p=>fmt.money(p.value)}}]});
+          itemStyle:{color:"#6e6e73",borderRadius:[0,6,6,0]},
+          label:{show:true,position:"right",color:"#767a7e",formatter:p=>fmt.money(p.value)}}]});
       $("#tvlSrc").innerHTML=FD.srcLine("DefiLlama chains","live","即時查詢");
     }catch(e){ $("#tvlChart").innerHTML=`<div class="err">TVL 載入失敗：${esc(e.message)}</div>`; }
     try{
@@ -233,19 +233,19 @@ async function drawCryptoChart(){
     const up=getComputedStyle(document.body).getPropertyValue("--up").trim();
     const dn=getComputedStyle(document.body).getPropertyValue("--down").trim();
     FD.echart(el,{
-      legend:{textStyle:{color:"#8b96ad",fontSize:11},top:0,data:["K線","MA20","MA60"]},
+      legend:{textStyle:{color:"#767a7e",fontSize:11},top:0,data:["K線","MA20","MA60"]},
       xAxis:{type:"category",data:dates,...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,hideOverlap:true}},
       yAxis:[{type:"value",scale:true,...FD.AXIS},{type:"value",scale:true,splitLine:{show:false},axisLabel:{show:false}}],
-      dataZoom:[{type:"inside"},{type:"slider",height:18,bottom:0,borderColor:"#2a3449",
-        fillerColor:"rgba(247,147,26,.15)",textStyle:{color:"#8b96ad"}}],
+      dataZoom:[{type:"inside"},{type:"slider",height:18,bottom:0,borderColor:"#d8d9da",
+        fillerColor:"rgba(247,147,26,.15)",textStyle:{color:"#767a7e"}}],
       grid:{left:8,right:14,top:36,bottom:46,containLabel:true},
       series:[
         {name:"成交量",type:"bar",yAxisIndex:1,
          data:kl.map((k,i)=>({value:+k[5],itemStyle:{color:(c[i]>=(c[i-1]??c[i])?up:dn)+"55"}}))},
         {name:"K線",type:"candlestick",data:kl.map(k=>[+k[1],+k[4],+k[3],+k[2]]),
          itemStyle:{color:up,color0:dn,borderColor:up,borderColor0:dn}},
-        {name:"MA20",type:"line",data:FD.IND.sma(c,20),showSymbol:false,lineStyle:{width:1.4,color:"#e8b93e"},itemStyle:{color:"#e8b93e"}},
-        {name:"MA60",type:"line",data:FD.IND.sma(c,60),showSymbol:false,lineStyle:{width:1.4,color:"#a78bfa"},itemStyle:{color:"#a78bfa"}},
+        {name:"MA20",type:"line",data:FD.IND.sma(c,20),showSymbol:false,lineStyle:{width:1.4,color:"#3a3a3c"},itemStyle:{color:"#3a3a3c"}},
+        {name:"MA60",type:"line",data:FD.IND.sma(c,60),showSymbol:false,lineStyle:{width:1.4,color:"#9a9aa0"},itemStyle:{color:"#9a9aa0"}},
       ]});
     $("#cLivePrice").textContent=sym.replace("USDT","/USDT")+" "+FD.fmt.num(c.at(-1));
     $("#cChartSrc").innerHTML=FD.srcLine(`Binance 現貨 ${interval} K 線 · 最後一根 ${new Date(kl.at(-1)[0]).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false})}（台北）`,"live","即時");
