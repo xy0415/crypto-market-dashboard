@@ -556,7 +556,7 @@ FD.pages.fx = {
       const d=await fetchJSON("https://api.frankfurter.dev/v1/latest?base=USD",{ttl:3600000});
       const ccys=["USD","EUR","JPY","GBP","AUD","CNY","HKD","KRW","SGD","CHF"];
       const rate=c=>c==="USD"?1:d.rates[c];
-      $("#fxMatrix").innerHTML=`<div class="tblWrap"><table style="min-width:640px"><thead><tr><th></th>
+      $("#fxMatrix").innerHTML=`<div class="tblWrap"><table style="min-width:560px;font-size:12.5px"><thead><tr><th></th>
         ${ccys.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>
         ${ccys.map(a=>`<tr><td class="name"><b>${a}</b></td>${ccys.map(b=>
           `<td>${a===b?"—":fmt.num(rate(b)/rate(a),4)}</td>`).join("")}</tr>`).join("")}
@@ -581,7 +581,7 @@ FD.pages.macro = {
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><h3>貨幣政策與流動性</h3><p class="sub">聯邦基金利率、SOFR、30年房貸利率</p>
         <div id="rateChart" class="chart sm"></div><div id="rateSrc"></div></div>
-      <div class="card"><h3>Fed 資產負債表與 M2</h3><p class="sub">量化寬鬆/緊縮規模（十億美元）</p>
+      <div class="card"><h3>Fed 資產負債表與 M2</h3><p class="sub">量化寬鬆/緊縮規模（兆美元）</p>
         <div id="liqChart" class="chart sm"></div><div id="liqSrc"></div></div>
     </div>
     <div class="grid g2" style="margin-top:14px">
@@ -613,8 +613,8 @@ FD.pages.macro = {
     fredChart($("#cpiChart"),["CPIAUCSL","CPILFESL","PCEPI"],$("#cpiSrc"),"%",yoy);
     fredChart($("#jobChart"),["UNRATE"],$("#jobSrc"),"%");
     fredChart($("#rateChart"),["DFF","SOFR","MORTGAGE30US"],$("#rateSrc"),"%");
-    fredChart($("#liqChart"),["WALCL","M2SL"],$("#liqSrc"),"", (dates,values)=>({
-      dates, values:values.map(v=>v>1e6? +(v/1000).toFixed(0):v)}));
+    fredChart($("#liqChart"),["WALCL","M2SL"],$("#liqSrc"),"兆$", (dates,values)=>({
+      dates, values:values.map(v=>v>1e6? +(v/1e6).toFixed(2):+(v/1000).toFixed(2))}));
     fredChart($("#fciChart"),["NFCI","STLFSI4"],$("#fciSrc"),"");
     fredChart($("#gdpChart"),["GDPC1","INDPRO"],$("#gdpSrc"),"");
     const rows=Object.entries(d.series).map(([id,s])=>({id,...s,
@@ -774,7 +774,7 @@ async function renderAsset(el, sym){
   </div>
   <div class="grid g3">
     <div class="card span2"><h3>K 線圖</h3>
-      <div class="controls" id="tfTabs"></div>
+      <div class="tabs" id="tfTabs"></div>
       <div id="assetChart" class="chart lg"></div>
       <div id="assetSrc"></div></div>
     <div class="card"><h3>🤖 AI 綜合評分</h3><p class="sub">趨勢 42 + 動量 30 + RSI 13 + 波動 15（規則式）</p>
@@ -849,7 +849,7 @@ async function renderAsset(el, sym){
     ["ATR(14)",atr],["ATR %",atr&&hist.c.at(-1)?atr/hist.c.at(-1)*100:null]];
   $("#techBox").innerHTML=`<div class="statGrid">${tech.map(([n,v])=>`
     <div class="stat"><small>${n}</small><b>${v!=null?fmt.num(v):"—"}</b>
-    ${n.startsWith("MA")||n.startsWith("EMA")?`<small class="${cls(last-v)}">價格${last>v?"高於":"低於"} ${fmt.pct((last/v-1)*100,1)}</small>`:""}</div>`).join("")}</div>`;
+    ${/^MA\d/.test(n)||n.startsWith("EMA")?`<small class="${cls(last-v)}">價格${last>v?"高於":"低於"} ${fmt.pct((last/v-1)*100,1)}</small>`:""}</div>`).join("")}</div>`;
   /* performance */
   const perfs=[["近1週",5],["近1月",21],["近3月",63],["近6月",126],["近1年",252],["近3年",756],["近5年",1260]]
     .map(([n,d])=>[n,IND.perf(c,d)]);
