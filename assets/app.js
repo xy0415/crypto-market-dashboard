@@ -271,30 +271,16 @@ FD.pages.overview = {
         <div id="ovCrypto" class="loading">連線 Binance…</div></div>
     </div>
 
-    <h2 class="sectionTitle">市場全景 <small>Market Panorama · 307 標的即時分布</small></h2>
-    <div class="grid g4">
-      <div class="card aiBox span2"><h3>跨資產軌道圖 <span class="badge">ORBIT</span></h3>
-        <p class="sub">每個點 = 一個標的 · 角度 = 分類 · 半徑 = 漲跌幅度 · 紅漲綠跌</p>
-        <div id="ovOrbit" class="chart" style="height:360px"></div>
-        <div class="src"><span>Yahoo Finance · 更新於 ${fmt.date(FD.quotesAt)}（台北）</span></div></div>
-      <div class="card"><h3>市場廣度 <span class="badge">BREADTH</span></h3>
-        <p class="sub">100 格 = 全部追蹤標的漲跌比例</p>
-        <div id="ovWaffle"></div>
-        <div id="ovBreadthStrip" style="margin-top:14px"></div></div>
-      <div class="card"><h3>分類權重 <span class="badge">DONUT</span></h3>
-        <p class="sub">各分類追蹤標的數占比</p>
-        <div id="ovDonut" class="chart" style="height:250px"></div>
-        <div id="ovDonutLegend" class="legend"></div></div>
-    </div>
-    <div class="grid g2" style="margin-top:14px">
-      <div class="card"><h3>漲跌 × 52 週位置泡泡圖 <span class="badge">BUBBLE</span></h3>
-        <p class="sub">橫軸 = 今日漲跌 · 縱軸 = 價格在 52 週區間位置 · 泡泡大小 = 漲跌幅度</p>
-        <div id="ovBubble" class="chart"></div>
-        ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
-      <div class="card"><h3>分類動能條 <span class="badge">MOMENTUM</span></h3>
-        <p class="sub">各分類平均漲跌與上漲家數占比</p>
-        <div id="ovCatBars"></div>
-        ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+    <h2 class="sectionTitle">市場全景 <small>Market Panorama · 即時動態</small></h2>
+    <div class="grid g3">
+      <div class="card netCard span2"><h3>跨資產網絡 <span class="badge">LIVE NETWORK</span></h3>
+        <p class="sub">節點 = 分類與代表標的 · 脈衝 = 資金流動意象 · 移動滑鼠/手指可擾動網絡</p>
+        <canvas id="ovNet"></canvas>
+        <div class="src"><span>Yahoo Finance · 更新於 ${fmt.date(FD.quotesAt)}（台北）· 節點顏色依分類，大小依漲跌幅度</span></div></div>
+      <div class="card"><h3>市場廣度儀表 <span class="badge">BREADTH</span></h3>
+        <p class="sub">307 標的中上漲家數占比</p>
+        <div id="ovGauge" class="chart sm"></div>
+        <div id="ovCatBars"></div></div>
     </div>
     <h2 class="sectionTitle">資產分類 <small>每個分類有獨立頁面與完整資料</small></h2>
     <div class="grid g4" id="catGrid"></div>
@@ -347,101 +333,133 @@ FD.pages.overview = {
         <tbody>${data.map(d=>`<tr class="rowLink" onclick="location.hash='#/crypto'"><td class="name"><b>${d.symbol.replace("USDT","")}</b></td>
         <td>${fmt.num(+d.lastPrice)}</td><td>${pill(+d.priceChangePercent)}</td><td>${fmt.money(+d.quoteVolume)}</td></tr>`).join("")}</tbody></table></div>`;
     }catch(e){ const b=$("#ovCrypto"); if(b) b.innerHTML=`<div class="err">Binance 連線失敗：${esc(e.message)}</div>`; }
-    drawShowcase();
+    drawPanorama();
     drawCurve($("#ovCurve"), $("#ovCurveSrc"));
     loadNews($("#ovNews"), 6);
   }
 };
 
 
-/* ---------- overview showcase charts ---------- */
-function drawShowcase(){
+/* ---------- overview panorama: animated network + gauge ---------- */
+let netRAF=null;
+function drawPanorama(){
   const rows=FD.universe.map(r=>({r,q:FD.quotes[r.sym]})).filter(x=>x.q?.chgPct!=null);
   if(!rows.length) return;
   const upC=getComputedStyle(document.body).getPropertyValue("--up").trim()||"#d92d42";
   const dnC=getComputedStyle(document.body).getPropertyValue("--down").trim()||"#0a9d6c";
   const catIds=["tw","us","index","bonds","futures","fx"];
   const catName={tw:"台股",us:"美股",index:"指數",bonds:"債券",futures:"期貨",fx:"外匯"};
+  const catColor={tw:"#f6465d",us:"#4f8cff",index:"#38bdf8",bonds:"#a78bfa",futures:"#f7931a",fx:"#2dd4bf"};
   const byCat={}; rows.forEach(x=>{(byCat[x.r.cat]??=[]).push(x);});
-  /* orbit polar scatter */
-  const orbitEl=$("#ovOrbit");
-  if(orbitEl){
-    const data=rows.filter(x=>catIds.includes(x.r.cat)).map(x=>({
-      value:[Math.min(Math.abs(x.q.chgPct),8), catIds.indexOf(x.r.cat)],
-      name:x.r.name, chg:x.q.chgPct,
-      itemStyle:{color:x.q.chgPct>=0?upC:dnC, opacity:.75},
-      symbolSize:4+Math.min(Math.abs(x.q.chgPct),8)*1.6}));
-    echart(orbitEl,{tooltip:{trigger:"item",formatter:p=>`${p.data.name}<br>${fmt.pct(p.data.chg)}`},
-      polar:{radius:["16%","80%"],center:["50%","52%"]},
-      angleAxis:{type:"category",data:catIds.map(c=>catName[c]),startAngle:90,
-        axisLabel:{color:"#d8d8da",fontSize:12,fontWeight:600},
-        axisLine:{lineStyle:{color:"rgba(255,255,255,.25)"}},
-        splitLine:{lineStyle:{color:"rgba(255,255,255,.10)",type:"dotted"}}},
-      radiusAxis:{max:8,axisLabel:{color:"#8a8a8e",fontSize:10,formatter:v=>v+"%"},
-        splitLine:{lineStyle:{color:"rgba(255,255,255,.16)",type:"dotted"}},
-        axisLine:{show:false}},
-      series:[{type:"scatter",coordinateSystem:"polar",data,animationDelay:i=>i*3}]});
-  }
-  /* waffle breadth */
-  const up=rows.filter(x=>x.q.chgPct>0.05).length, dn=rows.filter(x=>x.q.chgPct<-0.05).length;
-  const flat=rows.length-up-dn;
-  const wUp=Math.round(up/rows.length*100), wDn=Math.round(dn/rows.length*100), wFlat=100-wUp-wDn;
-  const wf=$("#ovWaffle");
-  if(wf) wf.innerHTML=`<div style="display:grid;grid-template-columns:repeat(10,1fr);gap:5px">${
-    [...Array(wUp).fill(upC),...Array(wFlat).fill("#d8d9da"),...Array(wDn).fill(dnC)]
-    .map(c=>`<span style="aspect-ratio:1;border-radius:50%;background:${c}"></span>`).join("")}</div>
-    <div class="legend"><span><i style="background:${upC}"></i>上漲 ${up}（${wUp}%）</span>
-    <span><i style="background:#d8d9da"></i>持平 ${flat}</span>
-    <span><i style="background:${dnC}"></i>下跌 ${dn}（${wDn}%）</span></div>`;
-  const strip=$("#ovBreadthStrip");
-  if(strip) strip.innerHTML=catIds.filter(c=>byCat[c]?.length).map(c=>{
-    const a=byCat[c], u=a.filter(x=>x.q.chgPct>0).length;
-    const pct=Math.round(u/a.length*100);
-    return `<div class="barRow"><span>${catName[c]}</span>
-      <span class="track"><span class="fill" style="left:0;width:${pct}%;background:#111214"></span></span>
-      <span class="val">${pct}% 上漲</span></div>`;}).join("");
-  /* donut category weight */
-  const greys=["#111214","#3a3a3c","#55555a","#6e6e73","#8a8a8e","#9a9aa0","#c7c7cc","#e0e0e2"];
-  const donutData=catIds.filter(c=>byCat[c]?.length).map((c,i)=>({name:catName[c],value:byCat[c].length,itemStyle:{color:greys[i%8]}}));
-  const dnEl=$("#ovDonut");
-  if(dnEl) echart(dnEl,{tooltip:{trigger:"item",formatter:p=>`${p.name}：${p.value} 檔（${p.percent}%）`},
-    title:{text:String(rows.length),subtext:"追蹤標的",left:"center",top:"38%",
-      textStyle:{fontSize:30,fontWeight:800,color:"#111214"},subtextStyle:{color:"#767a7e",fontSize:12}},
-    series:[{type:"pie",radius:["58%","82%"],center:["50%","50%"],data:donutData,
-      label:{show:false},itemStyle:{borderColor:"#fff",borderWidth:2,borderRadius:6},
-      emphasis:{scaleSize:5}}]});
-  const lg=$("#ovDonutLegend");
-  if(lg) lg.innerHTML=donutData.map(d=>`<span><i style="background:${d.itemStyle.color}"></i>${d.name} ${d.value}</span>`).join("");
-  /* bubble: chg vs 52w position */
-  const bb=$("#ovBubble");
-  if(bb){
-    const data=rows.filter(x=>x.q.hi52>x.q.lo52).map(x=>({
-      value:[+x.q.chgPct.toFixed(2), +(((x.q.price-x.q.lo52)/(x.q.hi52-x.q.lo52))*100).toFixed(1)],
-      name:x.r.name, itemStyle:{color:x.q.chgPct>=0?upC:dnC,opacity:.55},
-      symbolSize:5+Math.min(Math.abs(x.q.chgPct),10)*2.2}));
-    echart(bb,{tooltip:{trigger:"item",formatter:p=>`${p.data.name}<br>今日 ${fmt.pct(p.value[0])} · 52週位置 ${p.value[1]}%`},
-      grid:{left:44,right:18,top:26,bottom:36},
-      xAxis:{type:"value",name:"今日漲跌 %",nameTextStyle:{color:"#767a7e"},...AXIS,
-        splitLine:{lineStyle:{color:"rgba(0,0,0,.07)"}}},
-      yAxis:{type:"value",min:0,max:100,name:"52週位置 %",nameTextStyle:{color:"#767a7e"},...AXIS},
-      series:[{type:"scatter",data,animationDelay:i=>i*2,
-        markLine:{silent:true,symbol:"none",label:{show:false},
-          lineStyle:{color:"#111214",type:"dashed",opacity:.5},
-          data:[{xAxis:0},{yAxis:50}]}}]});
-  }
-  /* category momentum bars */
+  /* gauge */
+  const up=rows.filter(x=>x.q.chgPct>0.05).length;
+  const pct=Math.round(up/rows.length*100);
+  const gEl=$("#ovGauge");
+  if(gEl&&window.echarts) echart(gEl,{tooltip:{formatter:`上漲 ${up} / ${rows.length} 檔`},
+    series:[{type:"gauge",startAngle:210,endAngle:-30,min:0,max:100,radius:"105%",center:["50%","62%"],
+      progress:{show:true,width:16,roundCap:true,itemStyle:{color:{type:"linear",x:0,y:0,x2:1,y2:0,
+        colorStops:[{offset:0,color:"#2dd4bf"},{offset:.55,color:"#e8b93e"},{offset:1,color:"#f6465d"}]}}},
+      axisLine:{roundCap:true,lineStyle:{width:16,color:[[1,"#eeeeef"]]}},
+      axisTick:{show:false},splitLine:{show:false},axisLabel:{show:false},pointer:{show:false},
+      anchor:{show:false},
+      detail:{valueAnimation:true,formatter:"{value}%",fontSize:34,fontWeight:800,color:"#111214",offsetCenter:[0,"-8%"]},
+      title:{offsetCenter:[0,"26%"],color:"#767a7e",fontSize:12},
+      data:[{value:pct,name:`上漲 ${up} 檔 · 下跌 ${rows.length-up} 檔`}]}]});
+  /* category momentum bars (colored) */
   const cb=$("#ovCatBars");
   if(cb){
     const stats=catIds.filter(c=>byCat[c]?.length).map(c=>{
       const a=byCat[c], avg=a.reduce((t,x)=>t+x.q.chgPct,0)/a.length;
       return {c,avg,n:a.length};}).sort((a,b)=>b.avg-a.avg);
-    const max=Math.max(...stats.map(s=>Math.abs(s.avg)),0.5);
-    cb.innerHTML=stats.map(s=>`<div class="barRow" style="grid-template-columns:64px 1fr 92px;margin:11px 0">
-      <span><b>${catName[s.c]}</b> <small style="color:var(--faint)">${s.n}檔</small></span>
-      <span class="track" style="height:18px"><span class="fill" style="left:${s.avg<0?50-Math.abs(s.avg)/max*50:50}%;width:${Math.abs(s.avg)/max*50}%;background:${s.avg>=0?upC:dnC}"></span>
+    const max=Math.max(...stats.map(x=>Math.abs(x.avg)),0.5);
+    cb.innerHTML=stats.map(x=>`<div class="barRow" style="grid-template-columns:58px 1fr 74px;margin:9px 0">
+      <span><i style="display:inline-block;width:9px;height:9px;border-radius:3px;background:${catColor[x.c]};margin-right:5px"></i><b>${catName[x.c]}</b></span>
+      <span class="track" style="height:16px"><span class="fill" style="left:${x.avg<0?50-Math.abs(x.avg)/max*50:50}%;width:${Math.abs(x.avg)/max*50}%;background:${x.avg>=0?upC:dnC}"></span>
       <span style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(0,0,0,.25)"></span></span>
-      <span class="val ${cls(s.avg)}">${fmt.pct(s.avg)}</span></div>`).join("");
+      <span class="val ${cls(x.avg)}">${fmt.pct(x.avg)}</span></div>`).join("");
   }
+  /* animated network canvas */
+  const cv=$("#ovNet"); if(!cv) return;
+  const ctx=cv.getContext("2d");
+  const DPR=Math.min(window.devicePixelRatio||1,2);
+  let W=0,H=0,nodes=[],edges=[],pulses=[],ripples=[],mouse={x:-999,y:-999};
+  function resize(){
+    const r=cv.getBoundingClientRect(); W=r.width; H=r.height;
+    cv.width=W*DPR; cv.height=H*DPR; ctx.setTransform(DPR,0,0,DPR,0,0);
+    build();
+  }
+  function build(){
+    nodes=[]; edges=[];
+    const cx=W/2, cy=H/2, R=Math.min(W,H)*0.34;
+    const hubs=catIds.map((c,i)=>{
+      const a=(i/catIds.length)*Math.PI*2-Math.PI/2;
+      const n={x:cx+Math.cos(a)*R,y:cy+Math.sin(a)*R*0.82,bx:cx+Math.cos(a)*R,by:cy+Math.sin(a)*R*0.82,
+        r:13,color:catColor[c],label:catName[c],hub:true,ph:Math.random()*6.28};
+      nodes.push(n); return n;
+    });
+    const center={x:cx,y:cy,bx:cx,by:cy,r:16,color:"#ffffff",label:"AI",hub:true,ph:0};
+    nodes.push(center);
+    hubs.forEach(h=>edges.push([center,h]));
+    hubs.forEach((h,i)=>edges.push([h,hubs[(i+1)%hubs.length]]));
+    catIds.forEach((c,i)=>{
+      const top=[...(byCat[c]||[])].sort((a,b)=>Math.abs(b.q.chgPct)-Math.abs(a.q.chgPct)).slice(0,9);
+      top.forEach((x,j)=>{
+        const a=(j/top.length)*Math.PI*2+i;
+        const d=44+((j*37)%46);
+        const n={x:hubs[i].x+Math.cos(a)*d,y:hubs[i].y+Math.sin(a)*d*0.8,
+          bx:hubs[i].x+Math.cos(a)*d,by:hubs[i].y+Math.sin(a)*d*0.8,
+          r:2.6+Math.min(Math.abs(x.q.chgPct),8)*0.75,
+          color:x.q.chgPct>=0?upC:dnC,label:x.r.name,ph:Math.random()*6.28};
+        nodes.push(n); edges.push([hubs[i],n]);
+        if(j%3===0) edges.push([n,hubs[(i+1)%hubs.length]]);
+      });
+    });
+  }
+  cv.addEventListener("pointermove",e=>{const r=cv.getBoundingClientRect();mouse.x=e.clientX-r.left;mouse.y=e.clientY-r.top;});
+  cv.addEventListener("pointerleave",()=>{mouse.x=-999;mouse.y=-999;});
+  cv.addEventListener("pointerdown",e=>{const r=cv.getBoundingClientRect();
+    ripples.push({x:e.clientX-r.left,y:e.clientY-r.top,r:4,a:.8});});
+  let t=0,lastPulse=0;
+  function frame(ts){
+    if(!document.body.contains(cv)){ cancelAnimationFrame(netRAF); return; }
+    t+=0.016;
+    ctx.clearRect(0,0,W,H);
+    nodes.forEach(n=>{
+      n.x=n.bx+Math.sin(t*0.9+n.ph)*5; n.y=n.by+Math.cos(t*0.8+n.ph)*4;
+      const dx=n.x-mouse.x, dy=n.y-mouse.y, d2=dx*dx+dy*dy;
+      if(d2<110*110){ const d=Math.sqrt(d2)||1, f=(110-d)/110*22; n.x+=dx/d*f; n.y+=dy/d*f; }
+    });
+    edges.forEach(([a,b])=>{
+      ctx.strokeStyle="rgba(120,220,210,.16)"; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+    });
+    if(ts-lastPulse>260 && edges.length){ lastPulse=ts;
+      const e=edges[Math.floor(Math.random()*edges.length)];
+      pulses.push({a:e[0],b:e[1],p:0,color:e[1].color}); }
+    pulses=pulses.filter(p=>p.p<=1);
+    pulses.forEach(p=>{ p.p+=0.022;
+      const x=p.a.x+(p.b.x-p.a.x)*p.p, y=p.a.y+(p.b.y-p.a.y)*p.p;
+      ctx.fillStyle=p.color; ctx.shadowColor=p.color; ctx.shadowBlur=10;
+      ctx.beginPath(); ctx.arc(x,y,2.2,0,6.29); ctx.fill(); ctx.shadowBlur=0; });
+    if(Math.random()<0.012){ const n=nodes[Math.floor(Math.random()*nodes.length)];
+      ripples.push({x:n.x,y:n.y,r:4,a:.55,color:n.color}); }
+    ripples=ripples.filter(r=>r.a>0.02);
+    ripples.forEach(r=>{ r.r+=1.5; r.a*=0.95;
+      ctx.strokeStyle=(r.color||"#2dd4bf"); ctx.globalAlpha=r.a; ctx.lineWidth=1.4;
+      ctx.beginPath(); ctx.arc(r.x,r.y,r.r,0,6.29); ctx.stroke(); ctx.globalAlpha=1; });
+    nodes.forEach(n=>{
+      ctx.fillStyle=n.color; ctx.shadowColor=n.color; ctx.shadowBlur=n.hub?18:8;
+      ctx.beginPath(); ctx.arc(n.x,n.y,n.r,0,6.29); ctx.fill(); ctx.shadowBlur=0;
+      if(n.hub){ ctx.fillStyle=n.label==="AI"?"#111214":"#fff";
+        ctx.font=`800 ${n.label==="AI"?11:12}px sans-serif`;
+        ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.fillText(n.label,n.x,n.y); }
+    });
+    netRAF=requestAnimationFrame(frame);
+  }
+  resize();
+  window.addEventListener("resize",resize);
+  cancelAnimationFrame(netRAF);
+  netRAF=requestAnimationFrame(frame);
 }
 
 async function drawCurve(el, srcEl){
@@ -1050,25 +1068,98 @@ function tickClock(){
   $("#clock").innerHTML=`台北 <b>${tw}</b><br>紐約 ${ny} · 行情更新 ${FD.quotesAt?fmt.ago(FD.quotesAt):"—"}`;
 }
 function buildSearch(){
-  const input=$("#globalSearch"), box=$("#searchResults");
-  input.addEventListener("input",()=>{
-    const q=input.value.trim().toLowerCase();
-    if(q.length<1){ box.style.display="none"; return; }
-    const hits=FD.universe.filter(r=>r.sym.toLowerCase().includes(q)||r.name.toLowerCase().includes(q)).slice(0,10);
-    const cryptoHits=["BTC","ETH","SOL","BNB","XRP","DOGE","ADA","LINK","SUI","AVAX"]
-      .filter(s=>s.toLowerCase().includes(q)).map(s=>({sym:s+"USDT",name:s+" 加密貨幣",cat:"crypto"}));
-    const all=[...hits,...cryptoHits];
-    box.innerHTML=all.length? all.map(r=>`<button data-sym="${esc(r.sym)}" data-cat="${r.cat}">
-      <span><b>${esc(r.name)}</b> <small>${esc(r.sym)}</small></span>
-      <small>${CAT[r.cat]?.name||""}</small></button>`).join("")
-      : `<button disabled>找不到「${esc(input.value)}」</button>`;
-    box.style.display="block";
-    $$("button[data-sym]",box).forEach(b=>b.onclick=()=>{
-      box.style.display="none"; input.value="";
-      location.hash=b.dataset.cat==="crypto"? "#/crypto" : "#/asset/"+encodeURIComponent(b.dataset.sym);
+  $$(".searchBox").forEach(boxWrap=>{
+    const input=boxWrap.querySelector("input"), box=boxWrap.querySelector(".searchResults");
+    if(!input||!box) return;
+    input.addEventListener("input",()=>{
+      const q=input.value.trim().toLowerCase();
+      if(q.length<1){ box.style.display="none"; return; }
+      const hits=FD.universe.filter(r=>r.sym.toLowerCase().includes(q)||r.name.toLowerCase().includes(q)).slice(0,10);
+      const cryptoHits=["BTC","ETH","SOL","BNB","XRP","DOGE","ADA","LINK","SUI","AVAX"]
+        .filter(x=>x.toLowerCase().includes(q)).map(x=>({sym:x+"USDT",name:x+" 加密貨幣",cat:"crypto"}));
+      const all=[...hits,...cryptoHits];
+      box.innerHTML=all.length? all.map(r=>`<button data-sym="${esc(r.sym)}" data-cat="${r.cat}">
+        <span><b>${esc(r.name)}</b> <small>${esc(r.sym)}</small></span>
+        <small>${CAT[r.cat]?.name||""}</small></button>`).join("")
+        : `<button disabled>找不到「${esc(input.value)}」</button>`;
+      box.style.display="block";
+      $$("button[data-sym]",box).forEach(b=>b.onclick=()=>{
+        box.style.display="none"; input.value="";
+        location.hash=b.dataset.cat==="crypto"? "#/crypto" : "#/asset/"+encodeURIComponent(b.dataset.sym);
+      });
     });
+    document.addEventListener("click",e=>{ if(!e.target.closest(".searchBox")) box.style.display="none"; });
   });
-  document.addEventListener("click",e=>{ if(!e.target.closest(".searchBox")) box.style.display="none"; });
+}
+
+
+/* ---------- entry screen ---------- */
+function initEntry(){
+  const entry=$("#entry");
+  const deepLink=location.hash && location.hash!=="#/overview" && location.hash!=="#/";
+  if(deepLink || sessionStorage.getItem("fd-entered")==="1"){ entry.remove(); return; }
+  const now=new Date();
+  const wd=now.toLocaleDateString("en-US",{timeZone:"Asia/Taipei",weekday:"long"}).toUpperCase();
+  $("#entryWeekday").textContent=wd;
+  $("#entryDate").textContent=now.toLocaleDateString("en-GB",{timeZone:"Asia/Taipei",day:"2-digit",month:"long",year:"numeric"}).toUpperCase()+" · TAIPEI";
+  const chip=(name,sym)=>{
+    const q=FD.quotes[sym]; if(!q) return "";
+    return `<div class="entryChip"><small>${name}</small><b>${fmt.num(q.price)}</b><span class="${cls(q.chgPct)}">${fmt.pct(q.chgPct)}</span></div>`;
+  };
+  $("#entryChips").innerHTML=chip("加權指數","^TWII")+chip("S&P 500","^GSPC")+chip("台積電","2330.TW")+chip("VIX","^VIX");
+  fetchJSON("https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT",{ttl:60000})
+    .then(d=>{ const c=$("#entryChips");
+      if(c&&document.body.contains(c)) c.innerHTML+=`<div class="entryChip"><small>BTC / USDT</small><b>${fmt.num(+d.lastPrice)}</b><span class="${cls(+d.priceChangePercent)}">${fmt.pct(+d.priceChangePercent)}</span></div>`;
+    }).catch(()=>{});
+  /* accretion disk canvas */
+  const cv=$("#entryCanvas"), ctx=cv.getContext("2d");
+  const DPR=Math.min(window.devicePixelRatio||1,2);
+  let W,H,stars=[],parts=[];
+  function resize(){ W=innerWidth; H=innerHeight; cv.width=W*DPR; cv.height=H*DPR;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    stars=Array.from({length:150},()=>({x:Math.random()*W,y:Math.random()*H,r:Math.random()*1.3+.3,a:Math.random()*.7+.15}));
+    parts=Array.from({length:340},()=>({a:Math.random()*6.29,rad:0.72+Math.random()*0.62,
+      sp:0.0016+Math.random()*0.004,sz:Math.random()*1.9+.5,hue:Math.random()}));
+  }
+  resize(); window.addEventListener("resize",resize);
+  let t=0,raf;
+  function frame(){
+    if(!document.body.contains(cv)){ cancelAnimationFrame(raf); return; }
+    t+=0.016;
+    ctx.fillStyle="#000"; ctx.fillRect(0,0,W,H);
+    stars.forEach(s=>{ ctx.globalAlpha=s.a*(0.7+0.3*Math.sin(t*2+s.x));
+      ctx.fillStyle="#fff"; ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,6.29); ctx.fill(); });
+    ctx.globalAlpha=1;
+    const cx=W*0.72, cy=H*0.46, R=Math.min(W,H)*0.34;
+    const glow=ctx.createRadialGradient(cx,cy,R*0.4,cx,cy,R*2.1);
+    glow.addColorStop(0,"rgba(255,140,30,.30)"); glow.addColorStop(.5,"rgba(255,90,10,.10)");
+    glow.addColorStop(1,"rgba(0,0,0,0)");
+    ctx.fillStyle=glow; ctx.fillRect(0,0,W,H);
+    /* disk particles (elliptical orbits) */
+    parts.forEach(p=>{ p.a+=p.sp*(1.6-p.rad*0.6);
+      const x=cx+Math.cos(p.a)*R*p.rad*1.55, y=cy+Math.sin(p.a)*R*p.rad*0.42+R*0.18;
+      const front=Math.sin(p.a)>0;
+      ctx.fillStyle=p.hue>0.82?"#fff3e0":(p.hue>0.45?"#ffb35c":"#ff7a1a");
+      ctx.globalAlpha=front?0.95:0.35;
+      ctx.shadowColor="#ff8c1e"; ctx.shadowBlur=front?9:3;
+      ctx.beginPath(); ctx.arc(x,y,p.sz,0,6.29); ctx.fill(); });
+    ctx.globalAlpha=1; ctx.shadowBlur=0;
+    /* black hole + photon ring */
+    ctx.fillStyle="#000"; ctx.beginPath(); ctx.arc(cx,cy,R*0.62,0,6.29); ctx.fill();
+    ctx.strokeStyle="rgba(255,190,110,.95)"; ctx.lineWidth=2.6;
+    ctx.shadowColor="#ffa03c"; ctx.shadowBlur=26;
+    ctx.beginPath(); ctx.arc(cx,cy,R*0.64,Math.PI*0.95,Math.PI*2.05); ctx.stroke();
+    ctx.strokeStyle="rgba(255,140,40,.75)"; ctx.lineWidth=5;
+    ctx.beginPath(); ctx.ellipse(cx,cy+R*0.18,R*1.5,R*0.4,0,0.12,Math.PI-0.12); ctx.stroke();
+    ctx.shadowBlur=0;
+    raf=requestAnimationFrame(frame);
+  }
+  raf=requestAnimationFrame(frame);
+  $("#entryBtn").onclick=()=>{
+    sessionStorage.setItem("fd-entered","1");
+    entry.classList.add("hide");
+    setTimeout(()=>entry.remove(),750);
+  };
 }
 
 /* ---------- init ---------- */
@@ -1092,7 +1183,7 @@ function buildSearch(){
     $("#sideStatus").textContent="行情資料載入失敗，請重新整理";
     console.error(e);
   }
-  buildSearch(); buildTape(); tickClock();
+  buildSearch(); buildTape(); tickClock(); initEntry();
   setInterval(tickClock,30000);
   setInterval(buildTape,120000);
   route();

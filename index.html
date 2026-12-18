@@ -7,9 +7,23 @@
 <meta name="description" content="股市、加密貨幣、債券、期貨、外匯、總經指標與深度回測整合儀表板，資料來自 Yahoo Finance、Binance、FRED、CBOE、TWSE 等免費公開來源。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%23111214'/%3E%3Cpath d='M15 70 L38 45 L55 58 L85 25' stroke='%23ffffff' stroke-width='9' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net">
-<link rel="stylesheet" href="assets/style.css?v=20261218-4">
+<link rel="stylesheet" href="assets/style.css?v=20261218-5">
 </head>
 <body>
+
+<div id="entry" aria-label="進入畫面">
+  <canvas id="entryCanvas"></canvas>
+  <div id="entryIsland"><span class="dotLive"></span><span id="entryIslandText">AI FINANCE · LIVE</span></div>
+  <div id="entryMain">
+    <div id="entryWeekday">—</div>
+    <div id="entryDate">—</div>
+    <h1 id="entryTitle">AI 金融儀表板</h1>
+    <p id="entrySub">股市 · 加密貨幣 · 債券 · 期貨 · 外匯 · 總經 · 深度回測</p>
+    <div id="entryChips"></div>
+    <button id="entryBtn" type="button">進入儀表板 →</button>
+  </div>
+  <div id="entryFoot">307 標的追蹤 · 資料標示來源與時間 · 非投資建議</div>
+</div>
 <div id="tape" aria-label="即時行情跑馬燈"><div id="tapeInner">載入行情中…</div></div>
 <div id="shell">
   <aside id="side">
@@ -19,7 +33,7 @@
     </div>
     <div class="searchBox">
       <input id="globalSearch" type="search" placeholder="搜尋標的：2330、NVDA、BTC…" autocomplete="off">
-      <div id="searchResults"></div>
+      <div id="searchResults" class="searchResults"></div>
     </div>
     <nav id="nav"></nav>
     <div class="sideFoot">
@@ -33,12 +47,12 @@
         <h1 id="pageTitle">總覽</h1>
         <p id="pageSub"></p>
       </div>
-      <div id="clock"></div>
+      <div class="searchBox" id="mobileSearch"><input id="mobileSearchInput" type="search" placeholder="搜尋標的：2330、NVDA、BTC…" autocomplete="off"><div class="searchResults"></div></div><div id="clock"></div>
     </header>
     <section id="page"></section>
     <footer id="foot">
       <span>研究與教學用途，非投資建議。所有數字標示來源與資料時間；延遲與快照資料會明確標記。</span>
-      <span id="version">v20261218-4</span>
+      <span id="version">v20261218-5</span>
     </footer>
   </main>
 </div>
@@ -46,8 +60,8 @@
 <div id="toast" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="assets/app.js?v=20261218-4"></script>
-<script src="assets/crypto.js?v=20261218-4"></script>
-<script src="assets/backtest.js?v=20261218-4"></script>
+<script src="assets/app.js?v=20261218-5"></script>
+<script src="assets/crypto.js?v=20261218-5"></script>
+<script src="assets/backtest.js?v=20261218-5"></script>
 </body>
 </html>
