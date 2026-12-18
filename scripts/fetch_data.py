@@ -19,7 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+      "Accept": "application/json,text/plain,*/*", "Accept-Language": "en-US,en;q=0.9"}
 NOW = datetime.now(timezone.utc)
 
 # ---------------------------------------------------------------- universe
@@ -162,6 +163,15 @@ def get(url, timeout=30, headers=None):
 def get_json(url, timeout=30):
     return json.loads(get(url, timeout))
 
+def get_curl(url, timeout=40):
+    import subprocess
+    out = subprocess.run(["curl","-s","--fail","--max-time",str(timeout),
+                          "-H","User-Agent: "+UA["User-Agent"], url],
+                         capture_output=True, timeout=timeout+15)
+    if out.returncode != 0 or not out.stdout:
+        raise RuntimeError(f"curl exit {out.returncode}")
+    return out.stdout
+
 def save_json(name, obj):
     DATA.mkdir(parents=True, exist_ok=True)
     p = DATA / name
@@ -185,11 +195,13 @@ def yahoo_chart(sym, years=12):
     q = urllib.parse.urlencode(dict(period1=p1, period2=p2, interval="1d", events="div,split"))
     last = None
     for i, host in enumerate(YHOSTS):
-        try:
-            url = f"https://{host}/v8/finance/chart/{urllib.parse.quote(sym, safe='')}?{q}"
-            return get_json(url, 40)
-        except Exception as e:
-            last = e; time.sleep(1 + i)
+        url = f"https://{host}/v8/finance/chart/{urllib.parse.quote(sym, safe='')}?{q}"
+        for getter in (lambda u: get_json(u, 30),
+                       lambda u: json.loads(get_curl(u, 30))):
+            try:
+                return getter(url)
+            except Exception as e:
+                last = e; time.sleep(0.6 + i)
     raise last
 
 def parse_chart(payload):
@@ -237,13 +249,16 @@ def fetch_history():
             return row["sym"], quote, None
         except Exception as e:
             return row["sym"], None, str(e)[:120]
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         for sym, quote, err in ex.map(job, U):
             if quote:
                 quotes[sym] = quote; ok += 1
             else:
                 fail.append((sym, err))
     print(f"history ok={ok} fail={len(fail)} {fail[:8]}")
+    if ok < len(U) * 0.5:
+        print("ERROR: Yahoo history mostly failed; keeping previous quotes.json")
+        return ok
     save_json("quotes.json", dict(updated_at=stamp(), source="Yahoo Finance chart",
                                   quotes=quotes))
     return ok
@@ -261,11 +276,15 @@ def fetch_quotes():
         batch = syms[i:i + 20]
         q = urllib.parse.urlencode(dict(symbols=",".join(batch), range="5d", interval="1d"))
         for host in YHOSTS:
-            try:
-                payload = get_json(f"https://{host}/v7/finance/spark?{q}", 40)
+            url = f"https://{host}/v7/finance/spark?{q}"
+            for getter in (lambda u: get_json(u, 30),
+                           lambda u: json.loads(get_curl(u, 30))):
+                try:
+                    payload = getter(url); break
+                except Exception:
+                    payload = None; time.sleep(0.6)
+            if payload:
                 break
-            except Exception:
-                payload = None; time.sleep(1)
         if not payload:
             continue
         for item in (payload.get("spark", {}).get("result") or []):
@@ -284,6 +303,10 @@ def fetch_quotes():
             except Exception:
                 continue
         time.sleep(0.4)
+    fresh = sum(1 for v in quotes.values() if v.get("price") is not None)
+    if fresh < len(U) * 0.5:
+        print(f"ERROR: spark quotes mostly failed ({fresh}); keeping previous file")
+        return
     save_json("quotes.json", dict(updated_at=stamp(), source="Yahoo Finance spark",
                                   quotes=quotes))
     print(f"quotes refreshed: {len(quotes)}")
@@ -494,8 +517,9 @@ def main():
     args = ap.parse_args()
     DATA.mkdir(parents=True, exist_ok=True)
     save_json("universe.json", dict(updated_at=stamp(), items=U))
+    history_ok = None
     if args.mode in ("all", "history"):
-        fetch_history()
+        history_ok = fetch_history()
     if args.mode == "quotes":
         fetch_quotes()
     if args.mode in ("all", "macro"):
@@ -504,7 +528,10 @@ def main():
         fetch_twse()
     if args.mode in ("all", "news"):
         fetch_news()
-    save_json("meta.json", dict(updated_at=stamp(), universe=len(U), mode=args.mode))
+    save_json("meta.json", dict(updated_at=stamp(), universe=len(U), mode=args.mode,
+                                history_ok=history_ok))
+    if history_ok is not None and history_ok < len(U) * 0.5:
+        sys.exit(2)
 
 if __name__ == "__main__":
     main()
