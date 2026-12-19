@@ -183,6 +183,14 @@ def save_json(name, obj):
 def stamp():
     return NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+def load_previous(name):
+    """Previous published data file, used to retain series a source
+    temporarily fails to return instead of overwriting them with empty."""
+    try:
+        return json.loads((DATA / name).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
 def r4(x):
     return None if x is None else round(float(x), 4)
 
@@ -387,6 +395,15 @@ def fetch_fred():
     missing=[s for s in ids if s not in series]
     if missing:
         print("fred missing",missing)
+    previous = load_previous("fred.json").get("series", {})
+    if not series and previous:
+        print("ERROR: FRED returned no series; keeping previous file")
+        return
+    retained = [s for s in missing if s in previous]
+    for sid in retained:
+        series[sid] = previous[sid]
+    if retained:
+        print("fred retained from previous:", retained)
     save_json("fred.json", dict(updated_at=stamp(), source="FRED (Federal Reserve Bank of St. Louis)",
                                 series=series))
     print(f"fred series: {len(series)}")
@@ -410,6 +427,12 @@ def fetch_cboe():
             series[name] = dict(dates=dates[-6000:], values=vals[-6000:])
         except Exception as e:
             print("cboe fail", name, e)
+    previous = load_previous("cboe.json").get("series", {})
+    if not series and previous:
+        print("ERROR: CBOE returned no series; keeping previous file")
+        return
+    for name, old in previous.items():
+        series.setdefault(name, old)
     save_json("cboe.json", dict(updated_at=stamp(), source="CBOE", series=series))
     print(f"cboe series: {len(series)}")
 
@@ -447,6 +470,10 @@ def fetch_curve():
         except Exception as e:
             print("curve fail", month, e)
     rows.sort(key=lambda r: r["date"])
+    previous_rows = load_previous("curve.json").get("rows", [])
+    if len(rows) < len(previous_rows) * 0.5:
+        print(f"ERROR: Treasury curve mostly failed ({len(rows)} rows); keeping previous file")
+        return
     save_json("curve.json", dict(updated_at=stamp(), source="U.S. Department of the Treasury",
                                  tenors=["1M","2M","3M","4M","6M","1Y","2Y","3Y","5Y","7Y","10Y","20Y","30Y"],
                                  keys=keys, rows=rows))
