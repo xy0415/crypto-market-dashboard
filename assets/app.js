@@ -274,7 +274,7 @@ FD.pages.overview = {
     <h2 class="sectionTitle">市場全景 <small>Market Panorama · 即時動態</small></h2>
     <div class="grid g3">
       <div class="card netCard span2"><h3>跨資產網絡 <span class="badge">LIVE NETWORK</span></h3>
-        <p class="sub">節點 = 分類與代表標的 · 脈衝 = 資金流動意象 · 移動滑鼠/手指可擾動網絡</p>
+        <p class="sub">節點位置與大小依真實漲跌 · 流動光點為模擬裝飾，不代表任何數據 · 移動滑鼠/手指可擾動網絡</p>
         <canvas id="ovNet"></canvas>
         <div class="src"><span>Yahoo Finance · 更新於 ${fmt.date(FD.quotesAt)}（台北）· 節點顏色依分類，大小依漲跌幅度</span></div></div>
       <div class="card"><h3>市場廣度儀表 <span class="badge">BREADTH</span></h3>
@@ -999,6 +999,30 @@ async function renderAsset(el, sym){
     <div class="stat"><small>52週高 / 低</small><b>${q?.hi52?fmt.num(q.hi52):"—"} / ${q?.lo52?fmt.num(q.lo52):"—"}</b></div>
     </div>`;
 }
+
+
+/* ---------- 真實 / 計算 / 模擬 panel classification ---------- */
+const PANEL_TAGS=[
+  [/跨資產網絡|流動光點|吸積盤/, "sim", "模擬"],
+  [/深度回測|回測結果|參數敏感度|權益曲線|績效指標|交易明細|月報酬|年度報酬|報酬分布|滾動/, "sim", "模擬"],
+  [/AI |AI解讀|AI 評分|技術指標|績效與風險|市場廣度|分類動能|貨幣強弱|排行|熱力圖|交叉匯率|評分/, "calc", "計算"],
+];
+function tagPanels(root){
+  $$(".card", root||document).forEach(card=>{
+    const h=card.querySelector("h3");
+    if(!h || h.querySelector(".dtag")) return;
+    const title=h.textContent;
+    let kind="real", label="真實";
+    for(const [re,k,l] of PANEL_TAGS){ if(re.test(title)){ kind=k; label=l; break; } }
+    const tag=document.createElement("span");
+    tag.className="dtag "+kind; tag.textContent=label;
+    tag.title=kind==="real"?"資料直接來自公開 API / 官方來源":
+              kind==="calc"?"由真實資料計算衍生（公式/規則式）":
+              "模擬或裝飾效果，不代表即時真實數據";
+    h.appendChild(tag);
+  });
+}
+new MutationObserver(()=>tagPanels($("#page"))).observe(document.getElementById("page"),{childList:true,subtree:true});
 
 /* ---------- navigation & router ---------- */
 const NAV=[

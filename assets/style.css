@@ -251,3 +251,10 @@ input[type=range]{accent-color:#111214}
   .entryChip b{font-size:15px}
   #bottomNav a{min-width:56px;font-size:10.5px}
 }
+
+/* 真實 / 計算 / 模擬 panel tags */
+.dtag{display:inline-block;padding:1px 9px;border-radius:99px;font-size:10.5px;font-weight:700;letter-spacing:.06em;vertical-align:middle;margin-left:2px}
+.dtag.real{color:#0a7a4b;background:rgba(10,157,108,.13);border:1px solid rgba(10,157,108,.4)}
+.dtag.calc{color:#2b4acb;background:rgba(79,140,255,.13);border:1px solid rgba(79,140,255,.4)}
+.dtag.sim{color:#5f6368;background:rgba(0,0,0,.06);border:1px solid rgba(0,0,0,.22)}
+.netCard .dtag.sim,.aiBox .dtag{color:#e8e8ea;background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.4)}
