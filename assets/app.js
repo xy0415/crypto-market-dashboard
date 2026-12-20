@@ -1004,7 +1004,7 @@ async function renderAsset(el, sym){
 /* ---------- 真實 / 計算 / 模擬 panel classification ---------- */
 const PANEL_TAGS=[
   [/跨資產網絡|流動光點|吸積盤/, "sim", "模擬"],
-  [/深度回測|回測結果|參數敏感度|權益曲線|績效指標|交易明細|月報酬|年度報酬|報酬分布|滾動/, "sim", "模擬"],
+  [/深度回測|回測結果|參數敏感度|權益曲線|績效指標|交易明細|月報酬|年度報酬|報酬分布|滾動|回撤|水下|績效摘要/, "sim", "模擬"],
   [/AI |AI解讀|AI 評分|技術指標|績效與風險|市場廣度|分類動能|貨幣強弱|排行|熱力圖|交叉匯率|評分/, "calc", "計算"],
 ];
 function tagPanels(root){
@@ -1020,6 +1020,14 @@ function tagPanels(root){
               kind==="calc"?"由真實資料計算衍生（公式/規則式）":
               "模擬或裝飾效果，不代表即時真實數據";
     h.appendChild(tag);
+  });
+  $$(".kpi", root||document).forEach(card=>{
+    const label=card.querySelector(".label");
+    if(!label || label.querySelector(".dtag")) return;
+    const tag=document.createElement("span");
+    tag.className="dtag real"; tag.textContent="真實";
+    tag.title="資料直接來自公開 API / 官方來源";
+    label.appendChild(tag);
   });
 }
 new MutationObserver(()=>tagPanels($("#page"))).observe(document.getElementById("page"),{childList:true,subtree:true});
