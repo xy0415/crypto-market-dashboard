@@ -299,8 +299,15 @@ def fetch_quotes():
             try:
                 resp = item["response"][0]; meta = resp["meta"]
                 closes = [x for x in resp["indicators"]["quote"][0]["close"] if x is not None]
-                prev = meta.get("chartPreviousClose") or (closes[-2] if len(closes) > 1 else None)
                 price = meta.get("regularMarketPrice") or (closes[-1] if closes else None)
+                # chartPreviousClose is the close BEFORE the 5d spark window,
+                # not yesterday; derive prev from the daily closes instead.
+                if len(closes) > 1 and price and abs(closes[-1] / price - 1) < 0.02:
+                    prev = closes[-2]  # last bar is today -> prev is yesterday
+                elif closes:
+                    prev = closes[-1]  # market closed, last bar is prev close
+                else:
+                    prev = meta.get("chartPreviousClose")
                 cur = quotes.get(item["symbol"], {})
                 cur.update(price=r4(price), prev=r4(prev), time=meta.get("regularMarketTime"),
                            spark=[r4(x) for x in closes[-30:]])
