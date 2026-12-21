@@ -1024,9 +1024,10 @@ function tagPanels(root){
   $$(".kpi", root||document).forEach(card=>{
     const label=card.querySelector(".label");
     if(!label || label.querySelector(".dtag")) return;
+    const sim=!!card.closest("#btResults");
     const tag=document.createElement("span");
-    tag.className="dtag real"; tag.textContent="真實";
-    tag.title="資料直接來自公開 API / 官方來源";
+    tag.className="dtag "+(sim?"sim":"real"); tag.textContent=sim?"模擬":"真實";
+    tag.title=sim?"回測模擬結果，不代表即時真實數據":"資料直接來自公開 API / 官方來源";
     label.appendChild(tag);
   });
 }
@@ -1136,12 +1137,12 @@ function initEntry(){
   $("#entryDate").textContent=now.toLocaleDateString("en-GB",{timeZone:"Asia/Taipei",day:"2-digit",month:"long",year:"numeric"}).toUpperCase()+" · TAIPEI";
   const chip=(name,sym)=>{
     const q=FD.quotes[sym]; if(!q) return "";
-    return `<div class="entryChip"><small>${name}</small><b>${fmt.num(q.price)}</b><span class="${cls(q.chgPct)}">${fmt.pct(q.chgPct)}</span></div>`;
+    return `<div class="entryChip"><small>${name} <span class="dtag real">真實</span></small><b>${fmt.num(q.price)}</b><span class="${cls(q.chgPct)}">${fmt.pct(q.chgPct)}</span></div>`;
   };
   $("#entryChips").innerHTML=chip("加權指數","^TWII")+chip("S&P 500","^GSPC")+chip("台積電","2330.TW")+chip("VIX","^VIX");
   fetchJSON("https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT",{ttl:60000})
     .then(d=>{ const c=$("#entryChips");
-      if(c&&document.body.contains(c)) c.innerHTML+=`<div class="entryChip"><small>BTC / USDT</small><b>${fmt.num(+d.lastPrice)}</b><span class="${cls(+d.priceChangePercent)}">${fmt.pct(+d.priceChangePercent)}</span></div>`;
+      if(c&&document.body.contains(c)) c.innerHTML+=`<div class="entryChip"><small>BTC / USDT <span class="dtag real">真實</span></small><b>${fmt.num(+d.lastPrice)}</b><span class="${cls(+d.priceChangePercent)}">${fmt.pct(+d.priceChangePercent)}</span></div>`;
     }).catch(()=>{});
   /* accretion disk canvas */
   const cv=$("#entryCanvas"), ctx=cv.getContext("2d");
