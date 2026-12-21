@@ -127,6 +127,26 @@ add("bonds", "債券 ETF", "USD", [
     ("VCIT","中期公司債"),("VCSH","短期公司債"),("ANGL","墮落天使債"),
 ])
 
+# Actual quote currency per symbol (indices are not USD; FX ccy is the
+# quote currency of the pair, e.g. TWD=X is quoted in TWD per USD).
+CCY_OVERRIDE = {
+    "^VIX": "點", "^FTSE": "GBP", "^GDAXI": "EUR", "^FCHI": "EUR",
+    "^STOXX50E": "EUR", "^N225": "JPY", "^HSI": "HKD", "000001.SS": "CNY",
+    "399001.SZ": "CNY", "^KS11": "KRW", "^AXJO": "AUD", "^BSESN": "INR",
+    "^NSEI": "INR", "^STI": "SGD", "^JKSE": "IDR", "^KLSE": "MYR",
+    "^GSPTSE": "CAD", "^BVSP": "BRL", "^MXX": "MXN", "^TA125.TA": "ILS",
+    "DX-Y.NYB": "點",
+    "TWD=X": "TWD", "JPY=X": "JPY", "EURUSD=X": "USD", "GBPUSD=X": "USD",
+    "AUDUSD=X": "USD", "NZDUSD=X": "USD", "USDCHF=X": "CHF",
+    "USDCAD=X": "CAD", "CNY=X": "CNY", "HKD=X": "HKD", "KRW=X": "KRW",
+    "SGD=X": "SGD", "INR=X": "INR", "MXN=X": "MXN", "BRL=X": "BRL",
+    "ZAR=X": "ZAR", "TRY=X": "TRY", "PLN=X": "PLN", "THB=X": "THB",
+    "IDR=X": "IDR", "PHP=X": "PHP", "VND=X": "VND",
+}
+for _row in U:
+    if _row["sym"] in CCY_OVERRIDE:
+        _row["ccy"] = CCY_OVERRIDE[_row["sym"]]
+
 def slug(sym):
     return re.sub(r"[^A-Za-z0-9]+", "_", sym).strip("_")
 
@@ -219,14 +239,26 @@ def parse_chart(payload):
     adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
     off = meta.get("gmtoffset", 0)
     dates, o, h, l, c, v, a = [], [], [], [], [], [], []
+    last_adj = None
     for i, t in enumerate(ts):
         close = q["close"][i]
         if close is None:
             continue
-        dates.append(datetime.fromtimestamp(t + off, timezone.utc).strftime("%Y-%m-%d"))
-        o.append(r4(q["open"][i])); h.append(r4(q["high"][i])); l.append(r4(q["low"][i]))
-        c.append(r4(close)); v.append(q["volume"][i])
-        a.append(r4(adj[i]) if adj and adj[i] is not None else r4(close))
+        date = datetime.fromtimestamp(t + off, timezone.utc).strftime("%Y-%m-%d")
+        # Missing adjclose: forward-fill the previous adjusted value
+        # (never substitute the unadjusted close); leading gaps stay None
+        # and the frontend/backtest trims them.
+        if adj and adj[i] is not None:
+            last_adj = r4(adj[i])
+        row = (r4(q["open"][i]), r4(q["high"][i]), r4(q["low"][i]),
+               r4(close), q["volume"][i], last_adj)
+        if dates and dates[-1] == date:
+            # duplicate date: keep the last bar
+            o[-1], h[-1], l[-1], c[-1], v[-1], a[-1] = row
+        else:
+            dates.append(date)
+            o.append(row[0]); h.append(row[1]); l.append(row[2])
+            c.append(row[3]); v.append(row[4]); a.append(row[5])
     quote = dict(
         price=r4(meta.get("regularMarketPrice") or (c[-1] if c else None)),
         prev=r4(c[-2] if len(c) > 1 else None),
@@ -272,7 +304,7 @@ def fetch_history():
     return ok
 
 def fetch_quotes():
-    """Hourly light refresh: spark batches of 20 (5d closes + live price)."""
+    """Light refresh: spark batches of 20 (1mo closes + latest price)."""
     quotes = {}
     try:
         old = json.loads((DATA / "quotes.json").read_text(encoding="utf-8"))
@@ -280,9 +312,10 @@ def fetch_quotes():
     except Exception:
         pass
     syms = [r["sym"] for r in U]
+    updated = set()  # symbols actually refreshed this run
     for i in range(0, len(syms), 20):
         batch = syms[i:i + 20]
-        q = urllib.parse.urlencode(dict(symbols=",".join(batch), range="5d", interval="1d"))
+        q = urllib.parse.urlencode(dict(symbols=",".join(batch), range="1mo", interval="1d"))
         for host in YHOSTS:
             url = f"https://{host}/v7/finance/spark?{q}"
             for getter in (lambda u: get_json(u, 30),
@@ -300,7 +333,7 @@ def fetch_quotes():
                 resp = item["response"][0]; meta = resp["meta"]
                 closes = [x for x in resp["indicators"]["quote"][0]["close"] if x is not None]
                 price = meta.get("regularMarketPrice") or (closes[-1] if closes else None)
-                # chartPreviousClose is the close BEFORE the 5d spark window,
+                # chartPreviousClose is the close BEFORE the spark window,
                 # not yesterday; derive prev from the daily closes instead.
                 if len(closes) > 1 and price and abs(closes[-1] / price - 1) < 0.02:
                     prev = closes[-2]  # last bar is today -> prev is yesterday
@@ -311,6 +344,14 @@ def fetch_quotes():
                 cur = quotes.get(item["symbol"], {})
                 cur.update(price=r4(price), prev=r4(prev), time=meta.get("regularMarketTime"),
                            spark=[r4(x) for x in closes[-30:]])
+                if price is not None:
+                    # keep day range consistent with the refreshed price
+                    highs = [x for x in (cur.get("dayHigh"),
+                                         meta.get("regularMarketDayHigh"), price) if x]
+                    lows = [x for x in (cur.get("dayLow"),
+                                        meta.get("regularMarketDayLow"), price) if x]
+                    cur["dayHigh"] = r4(max(highs)); cur["dayLow"] = r4(min(lows))
+                    updated.add(item["symbol"])
                 if price and prev:
                     cur["chg"] = r4(price - prev)
                     cur["chgPct"] = r4((price / prev - 1) * 100)
@@ -318,13 +359,14 @@ def fetch_quotes():
             except Exception:
                 continue
         time.sleep(0.4)
-    fresh = sum(1 for v in quotes.values() if v.get("price") is not None)
+    fresh = len(updated)  # only symbols refreshed this run count
     if fresh < len(U) * 0.5:
-        print(f"ERROR: spark quotes mostly failed ({fresh}); keeping previous file")
+        print(f"ERROR: spark quotes mostly failed ({fresh} updated); "
+              "keeping previous file and its timestamp")
         return
     save_json("quotes.json", dict(updated_at=stamp(), source="Yahoo Finance spark",
                                   quotes=quotes))
-    print(f"quotes refreshed: {len(quotes)}")
+    print(f"quotes refreshed: {fresh} updated, {len(quotes)} total")
 
 # ---------------------------------------------------------------- macro
 def fetch_fred():
@@ -562,8 +604,13 @@ def main():
         fetch_twse()
     if args.mode in ("all", "news"):
         fetch_news()
+    prev_meta = load_previous("meta.json")
+    modes = dict(prev_meta.get("modes") or {})
+    modes[args.mode] = stamp()
+    if history_ok is None:
+        history_ok = prev_meta.get("history_ok")  # never overwrite with null
     save_json("meta.json", dict(updated_at=stamp(), universe=len(U), mode=args.mode,
-                                history_ok=history_ok))
+                                modes=modes, history_ok=history_ok))
     if history_ok is not None and history_ok < len(U) * 0.5:
         sys.exit(2)
 

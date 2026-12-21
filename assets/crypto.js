@@ -126,9 +126,11 @@ FD.pages.crypto = {
     }catch(e){ $("#cgTable").innerHTML=`<div class="err">CoinGecko 載入失敗（免費額度限制，稍後重試）：${esc(e.message)}</div>`; }
     try{
       const cats=await FD.fetchJSON("https://api.coingecko.com/api/v3/coins/categories",{ttl:600000});
+      const intl=document.body.classList.contains("intl");
+      const upRgb=intl? "14,203,129":"246,70,93", dnRgb=intl? "246,70,93":"14,203,129";
       const data=cats.filter(c=>c.market_cap>0).sort((a,b)=>b.market_cap-a.market_cap).slice(0,24)
         .map(c=>({name:c.name,value:c.market_cap,
-          itemStyle:{color:(c.market_cap_change_24h??0)>=0? "rgba(14,203,129,.55)":"rgba(246,70,93,.55)"},
+          itemStyle:{color:`rgba(${(c.market_cap_change_24h??0)>=0?upRgb:dnRgb},.55)`},
           chg:c.market_cap_change_24h}));
       FD.echart($("#cgCat"),{tooltip:{formatter:p=>`${p.name}<br>市值 ${fmt.money(p.value)}<br>24h ${fmt.pct(p.data.chg)}`},
         series:[{type:"treemap",data,roam:false,nodeClick:false,breadcrumb:{show:false},
@@ -210,13 +212,15 @@ FD.pages.crypto = {
     }catch(e){ $("#tvlChart").innerHTML=`<div class="err">TVL 載入失敗：${esc(e.message)}</div>`; }
     try{
       const st=await FD.fetchJSON("https://stablecoins.llama.fi/stablecoins?includePrices=true",{ttl:600000});
-      const rows=st.peggedAssets.map(a=>({name:a.name,symbol:a.symbol,
-        mcap:a.circulating?.peggedUSD||0})).sort((a,b)=>b.mcap-a.mcap).slice(0,10);
-      const total=rows.reduce((s,r)=>s+r.mcap,0);
+      const all=st.peggedAssets.map(a=>({name:a.name,symbol:a.symbol,
+        mcap:a.circulating?.peggedUSD||0})).filter(r=>r.mcap>0)
+        .sort((a,b)=>b.mcap-a.mcap);
+      const rows=all.slice(0,10);
+      const total=all.reduce((s,r)=>s+r.mcap,0);  /* denominator: all stablecoins */
       $("#stableBox").innerHTML=`<div class="tblWrap"><table><thead><tr><th>穩定幣</th><th>流通量</th><th>占比</th></tr></thead>
         <tbody>${rows.map(r=>`<tr><td class="name"><b>${esc(r.symbol)}</b> <small style="color:var(--faint)">${esc(r.name)}</small></td>
           <td>${fmt.money(r.mcap)}</td><td>${(r.mcap/total*100).toFixed(1)}%</td></tr>`).join("")}</tbody></table></div>`
-        +FD.srcLine("DefiLlama Stablecoins","live","即時查詢");
+        +FD.srcLine(`DefiLlama Stablecoins · 占比分母為全部 ${all.length} 種穩定幣總流通量 ${fmt.money(total)}`,"live","即時查詢");
     }catch(e){ $("#stableBox").innerHTML=`<div class="err">穩定幣資料載入失敗：${esc(e.message)}</div>`; }
   }
 };
@@ -259,9 +263,11 @@ async function drawDepth(silent=false){
     const d=await FD.fetchJSON(`https://data-api.binance.vision/api/v3/depth?symbol=${sym}&limit=8`,{ttl:15000});
     const fmt=FD.fmt;
     const maxQ=Math.max(...d.bids.map(b=>+b[1]),...d.asks.map(a=>+a[1]));
+    const intl=document.body.classList.contains("intl");
+    const bidRgb=intl? "14,203,129":"246,70,93", askRgb=intl? "246,70,93":"14,203,129";
     const row=(p,q,side)=>`<div class="barRow" style="grid-template-columns:1fr 1fr">
       <span class="num ${side==="bid"?"up":"down"}">${fmt.num(+p)}</span>
-      <span class="track"><span class="fill" style="right:0;width:${+q/maxQ*100}%;background:${side==="bid"?"rgba(246,70,93,.45)":"rgba(14,203,129,.45)"}"></span>
+      <span class="track"><span class="fill" style="right:0;width:${+q/maxQ*100}%;background:rgba(${side==="bid"?bidRgb:askRgb},.45)"></span>
       <span class="num" style="position:relative;float:right;padding-right:6px">${fmt.num(+q,4)}</span></span></div>`;
     box.innerHTML=`<small style="color:var(--faint)">賣出 Ask</small>
       ${[...d.asks].reverse().map(a=>row(a[0],a[1],"ask")).join("")}

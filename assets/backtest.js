@@ -16,15 +16,20 @@ async function btLoadSeries(sym){
       start=kl.at(-1)[0]+86400000;
       if(kl.length<1000) break;
     }
-    const data={sym,name:sym.replace("USDT","")+" 加密貨幣",
+    const data={sym,name:sym.replace("USDT","")+" 加密貨幣",ppy:365,
       dates:all.map(k=>new Date(k[0]).toISOString().slice(0,10)),
-      c:all.map(k=>+k[4]), adj:all.map(k=>+k[4]),
+      c:all.map(k=>+k[4]), adj:all.map(k=>+k[4]), rawC:all.map(k=>+k[4]),
       o:all.map(k=>+k[1]),h:all.map(k=>+k[2]),l:all.map(k=>+k[3]),v:all.map(k=>+k[5])};
     FD.cache.set(key,{at:Date.now(),data});
     return data;
   }
   const h=await FD.loadHistory(sym);
-  return {...h, c:h.adj};
+  /* trim leading bars whose adjclose is missing (null) */
+  const first=h.adj.findIndex(x=>x!=null);
+  const cut=first>0? first:0;
+  const sl=a=>a.slice(cut);
+  return {...h, dates:sl(h.dates), o:sl(h.o), h:sl(h.h), l:sl(h.l),
+          v:sl(h.v), adj:sl(h.adj), rawC:sl(h.c), c:sl(h.adj), ppy:252};
 }
 
 /* ---------- strategy position generators (pos[i] = exposure during day i) ---------- */
@@ -52,10 +57,13 @@ function btPositions(strategy, s, p, longShort){
     return pos;
   }
   if(strategy==="donchian"){
+    /* restore h/l to the adjusted scale via adj/close ratio before comparing */
+    const adjH=s.h.map((x,i)=>s.rawC?.[i]? x*c[i]/s.rawC[i] : x);
+    const adjL=s.l.map((x,i)=>s.rawC?.[i]? x*c[i]/s.rawC[i] : x);
     let state=0;
     for(let i=1;i<n;i++){ const j=i-1;
       if(j>=p.donN){
-        const hi=Math.max(...s.h.slice(j-p.donN,j)), lo=Math.min(...s.l.slice(j-p.donN,j));
+        const hi=Math.max(...adjH.slice(j-p.donN,j)), lo=Math.min(...adjL.slice(j-p.donN,j));
         if(c[j]>hi) state=1; else if(c[j]<lo) state=longShort?-1:0;
       }
       pos[i]=state; }
@@ -80,7 +88,7 @@ function btPositions(strategy, s, p, longShort){
       const win=r.slice(Math.max(1,i-30),i).filter(x=>x!=null);
       if(win.length<20){ pos[i]=1; continue; }
       const m=win.reduce((a,b)=>a+b,0)/win.length;
-      const sd=Math.sqrt(win.reduce((a,b)=>a+(b-m)**2,0)/(win.length-1))*Math.sqrt(252);
+      const sd=Math.sqrt(win.reduce((a,b)=>a+(b-m)**2,0)/(win.length-1))*Math.sqrt(s.ppy||252);
       pos[i]=Math.min(2, Math.max(0.1,(p.volTarget/100)/sd));
     }
     return pos;
@@ -89,7 +97,7 @@ function btPositions(strategy, s, p, longShort){
 }
 
 /* ---------- metrics ---------- */
-function btMetrics(dates, rets, benchRets){
+function btMetrics(dates, rets, benchRets, ppy=252){
   const n=rets.length;
   let eq=1, peak=1, mdd=0, mddStart=0, peakIdx=0, ddDur=0, curDD=0;
   const equity=[1], dd=[0];
@@ -97,15 +105,15 @@ function btMetrics(dates, rets, benchRets){
     if(eq>peak){peak=eq;peakIdx=i;curDD=0;} else curDD++;
     ddDur=Math.max(ddDur,curDD);
     const d=eq/peak-1; dd.push(d); if(d<mdd){mdd=d;mddStart=peakIdx;} });
-  const years=n/252;
+  const years=n/ppy;
   const total=eq-1;
   const cagr=Math.pow(eq,1/years)-1;
   const mean=rets.reduce((a,b)=>a+b,0)/n;
   const sd=Math.sqrt(rets.reduce((a,b)=>a+(b-mean)**2,0)/(n-1));
   const downside=rets.filter(r=>r<0);
   const dsd=Math.sqrt(downside.reduce((a,b)=>a+b*b,0)/n);
-  const sharpe=sd? mean/sd*Math.sqrt(252):0;
-  const sortino=dsd? mean/dsd*Math.sqrt(252):0;
+  const sharpe=sd? mean/sd*Math.sqrt(ppy):0;
+  const sortino=dsd? mean/dsd*Math.sqrt(ppy):0;
   const sorted=[...rets].sort((a,b)=>a-b);
   const var95=sorted[Math.floor(n*0.05)];
   const cvar=sorted.slice(0,Math.max(1,Math.floor(n*0.05))).reduce((a,b)=>a+b,0)/Math.max(1,Math.floor(n*0.05));
@@ -125,10 +133,10 @@ function btMetrics(dates, rets, benchRets){
     const cov=rets.reduce((a,r,i)=>a+(r-mean)*(benchRets[i]-bm),0)/(n-1);
     const bvar=benchRets.reduce((a,r)=>a+(r-bm)**2,0)/(n-1);
     beta=bvar?cov/bvar:null;
-    alpha=beta!=null?(mean-beta*bm)*252:null;
+    alpha=beta!=null?(mean-beta*bm)*ppy:null;
     corr=sd&&bvar? cov/(sd*Math.sqrt(bvar)):null;
   }
-  return {equity,dd,total,cagr,vol:sd*Math.sqrt(252),sharpe,sortino,
+  return {equity,dd,total,cagr,vol:sd*Math.sqrt(ppy),sharpe,sortino,
     calmar:mdd?cagr/Math.abs(mdd):0,mdd,ddDur,monthly,yearly,
     bestDay:Math.max(...rets),worstDay:Math.min(...rets),
     bestMonth:Math.max(...mVals),worstMonth:Math.min(...mVals),
@@ -154,23 +162,29 @@ function btTrades(dates,pos,rets){
 function btRunSingle(s, strategy, p, opts){
   const startIdx=s.dates.findIndex(d=>d>=opts.from);
   const endIdx=s.dates.reduce((acc,d,i)=>d<=opts.to?i:acc,0);
-  const dates=s.dates.slice(startIdx,endIdx+1);
-  const c=s.c.slice(startIdx,endIdx+1);
-  const sub={...s,dates,c,h:s.h.slice(startIdx,endIdx+1),l:s.l.slice(startIdx,endIdx+1)};
-  const pos=btPositions(strategy,sub,p,opts.longShort);
-  const assetRets=c.map((x,i)=>i?x/c[i-1]-1:0);
+  if(startIdx<0||endIdx<=startIdx) throw new Error("選定期間內資料不足");
+  /* indicators warm up on the full history; performance is only
+     measured inside the selected period */
+  const posFull=btPositions(strategy,s,p,opts.longShort);
+  const assetRetsFull=s.c.map((x,i)=>i?x/s.c[i-1]-1:0);
   const cost=opts.costBps/10000;
-  const rets=dates.map((_,i)=>{
-    if(i===0) return 0;
-    const turnover=Math.abs(pos[i]-pos[i-1]);
-    return pos[i]*assetRets[i]-turnover*cost;
-  }).slice(1);
-  const bench=assetRets.slice(1);
-  const m=btMetrics(dates.slice(1),rets,bench);
-  const bm=btMetrics(dates.slice(1),bench,null);
-  const trades=btTrades(dates,pos,[0,...rets]);
+  const dates=s.dates.slice(startIdx,endIdx+1);
+  const pos=posFull.slice(startIdx,endIdx+1);
+  const rets=[], bench=[];
+  for(let i=startIdx+1;i<=endIdx;i++){
+    let r=posFull[i]*assetRetsFull[i]-Math.abs(posFull[i]-posFull[i-1])*cost;
+    if(strategy==="buyhold"&&i===startIdx+1) r-=cost;  /* one entry cost */
+    rets.push(r); bench.push(assetRetsFull[i]);
+  }
+  const ppy=s.ppy||252;
+  const m=btMetrics(dates.slice(1),rets,bench,ppy);
+  const bm=btMetrics(dates.slice(1),bench,null,ppy);
+  const continuous=strategy==="voltarget";
+  const trades=continuous? [] : btTrades(dates,pos,[0,...rets]);
   const wins=trades.filter(t=>t.ret>0), losses=trades.filter(t=>t.ret<=0);
-  return {dates:dates.slice(1),rets,bench,pos:pos.slice(1),m,bm,trades,
+  return {dates:dates.slice(1),rets,bench,pos:pos.slice(1),m,bm,trades,ppy,
+    benchLabel:"買入持有基準",
+    tradeNote:continuous? "連續調倉，不計交易筆數":null,
     exposure:pos.filter(x=>x!==0).length/pos.length,
     winRate:trades.length?wins.length/trades.length:0,
     avgWin:wins.length?wins.reduce((a,t)=>a+t.ret,0)/wins.length:0,
@@ -184,17 +198,23 @@ function btRunSingle(s, strategy, p, opts){
 async function btRunPortfolio(syms, mode, p, opts){
   const series=await Promise.all(syms.map(btLoadSeries));
   const maps=series.map(s=>Object.fromEntries(s.dates.map((d,i)=>[d,s.c[i]])));
-  let dates=series[0].dates.filter(d=>maps.every(m=>m[d]!=null)&&d>=opts.from&&d<=opts.to);
-  const prices=maps.map(m=>dates.map(d=>m[d]));
+  /* keep full common history for indicator warm-up; measure only the
+     selected period */
+  const allDates=series[0].dates.filter(d=>maps.every(m=>m[d]!=null));
+  const prices=maps.map(m=>allDates.map(d=>m[d]));
   const assetRets=prices.map(c=>c.map((x,i)=>i?x/c[i-1]-1:0));
-  const n=dates.length, k=syms.length;
+  const startIdx=allDates.findIndex(d=>d>=opts.from);
+  const endIdx=allDates.reduce((acc,d,i)=>d<=opts.to?i:acc,0);
+  if(startIdx<0||endIdx<=startIdx) throw new Error("選定期間內資料不足");
+  const dates=allDates.slice(startIdx,endIdx+1);
+  const k=syms.length;
   let weights=Array(k).fill(1/k);
   const rets=[], bench=[];
-  let lastMonth="";
+  let lastMonth=allDates[startIdx].slice(0,7);
   const cost=opts.costBps/10000;
-  for(let i=1;i<n;i++){
-    const month=dates[i].slice(0,7);
-    if(month!==lastMonth && i>21){
+  for(let i=startIdx+1;i<=endIdx;i++){
+    const month=allDates[i].slice(0,7);
+    if(month!==lastMonth){
       lastMonth=month;
       let target;
       if(mode==="equal") target=Array(k).fill(1/k);
@@ -210,7 +230,7 @@ async function btRunPortfolio(syms, mode, p, opts){
         const inv=vols.map(v=>1/v), sum=inv.reduce((a,b)=>a+b,0);
         target=inv.map(v=>v/sum);
       }
-      const turnover=target.reduce((a,w,j)=>a+Math.abs(w-weights[j]),0)/2;
+      const turnover=target.reduce((a,w,j)=>a+Math.abs(w-weights[j]),0);  /* both sides charged */
       weights=target;
       rets.push(weights.reduce((a,w,j)=>a+w*assetRets[j][i],0)-turnover*cost);
     }else{
@@ -222,9 +242,11 @@ async function btRunPortfolio(syms, mode, p, opts){
     const sum=grown.reduce((a,b)=>a+b,0);
     if(sum>0) weights=grown.map(w=>w/sum);
   }
-  const m=btMetrics(dates.slice(1),rets,bench);
-  const bm=btMetrics(dates.slice(1),bench,null);
-  return {dates:dates.slice(1),rets,bench,m,bm,trades:[],exposure:1,
+  const ppy=series.every(s=>s.ppy===365)? 365:252;
+  const m=btMetrics(dates.slice(1),rets,bench,ppy);
+  const bm=btMetrics(dates.slice(1),bench,null,ppy);
+  return {dates:dates.slice(1),rets,bench,m,bm,trades:[],exposure:1,ppy,
+    benchLabel:"等權重每日再平衡基準",tradeNote:null,
     winRate:m.winDays,avgWin:0,avgLoss:0,profitFactor:null,capital:opts.capital,
     finalWeights:weights,syms};
 }
@@ -278,7 +300,7 @@ FD.pages.backtest = {
         <button class="btn" id="btRun">▶ 執行回測</button>
         <span id="btStatus" style="color:var(--muted);font-size:13px"></span>
       </div>
-      <p class="sub" style="margin:0">資料：Yahoo 還原權息日線 / Binance 現貨日線。訊號於收盤產生、隔日報酬執行；成本依部位變化（turnover）計算。期貨為連續合約，換月跳空未調整，請留意。</p>
+      <p class="sub" style="margin:0">資料：Yahoo 還原權息日線 / Binance 現貨日線。指標以完整歷史暖機、只在選定期間計績效；訊號於收盤產生、隔日報酬執行；成本依部位變化（turnover）雙邊計算，買入持有收一次進場成本。夏普/Sortino 以無風險利率 = 0 計算；加密貨幣年化因子 365、其餘 252。期貨為連續合約，換月跳空未調整，請留意。</p>
     </div>
     <div id="btResults"></div>`;
     const paramDefs={
@@ -394,10 +416,10 @@ function renderBtResults(el, r, title, opts){
     ["年化 Alpha",m.alpha!=null?pc(m.alpha):"—","—"],
     ["與基準相關性",m.corr!=null?fmt.num(m.corr,2):"—","1.00"],
     ["曝險比例",pc(r.exposure,0),"100%"],
-    ["交易次數",r.trades.length||"—","—"],
+    ["交易次數",r.tradeNote||r.trades.length||"—","—"],
     ["交易勝率",r.trades.length?pc(r.winRate,0):"—","—"],
     ["平均獲利 / 平均虧損",r.trades.length?pc(r.avgWin)+" / "+pc(r.avgLoss):"—","—"],
-    ["盈虧比 Profit Factor",r.profitFactor!=null?fmt.num(r.profitFactor,2):"—","—"],
+    ["盈虧比 Profit Factor（各筆報酬加總比）",r.profitFactor!=null?fmt.num(r.profitFactor,2):"—","—"],
   ];
   el.innerHTML=`
   <h2 class="sectionTitle">${esc(title)} <small>${r.dates[0]} ~ ${r.dates.at(-1)} · ${m.years.toFixed(1)} 年 · 成本 ${opts.costBps} bps</small></h2>
@@ -405,25 +427,25 @@ function renderBtResults(el, r, title, opts){
     <div class="card kpi" style="--kc:#111214"><div class="label"><span>${n}</span></div>
     <div class="value ${sign==null?"":cls(sign)}" style="font-size:21px">${v}</div></div>`).join("")}</div>
   <div class="card" style="margin-top:14px"><h3>權益曲線（log 尺度）</h3>
-    <p class="sub">策略 vs 買入持有基準 · 初始資金 ${fmt.num(r.capital,0)}</p>
+    <p class="sub">策略 vs ${esc(r.benchLabel||"基準")} · 初始資金 ${fmt.num(r.capital,0)}</p>
     <div id="btEquity" class="chart lg"></div></div>
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3>回撤曲線（水下圖）</h3><div id="btDD" class="chart sm"></div></div>
     <div class="card"><h3>滾動 1 年夏普 / 波動率</h3><div id="btRoll" class="chart sm"></div></div>
   </div>
   <div class="grid g2" style="margin-top:14px">
-    <div class="card"><h3>月報酬熱力圖</h3><div id="btMonthly" class="chart"></div></div>
-    <div class="card"><h3>年度報酬</h3><div id="btYearly" class="chart"></div></div>
+    <div class="card"><h3>月報酬熱力圖</h3><p class="sub">首尾月份可能為不完整期間</p><div id="btMonthly" class="chart"></div></div>
+    <div class="card"><h3>年度報酬</h3><p class="sub">首尾年度可能為不完整期間</p><div id="btYearly" class="chart"></div></div>
   </div>
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3>日報酬分布</h3><p class="sub">含 VaR 95% 標記</p><div id="btDist" class="chart sm"></div></div>
     <div class="card"><h3>完整績效指標</h3>
-      <div class="tblWrap"><table style="min-width:420px"><thead><tr><th>指標</th><th>策略</th><th>基準</th></tr></thead>
+      <div class="tblWrap"><table style="min-width:420px"><thead><tr><th>指標</th><th>策略</th><th>${esc(r.benchLabel||"基準")}</th></tr></thead>
       <tbody>${rows.map(x=>`<tr><td class="name">${x[0]}</td><td><b>${x[1]}</b></td><td style="color:var(--muted)">${x[2]}</td></tr>`).join("")}</tbody></table></div></div>
   </div>
   ${r.sweepStrategy==="sma"||r.sweepStrategy==="ema"?`
   <div class="card" style="margin-top:14px"><h3>參數敏感度掃描（快線 × 慢線 → 夏普比率）</h3>
-    <p class="sub">整片都好 = 策略穩健；只有單點好 = 過度擬合警訊</p>
+    <p class="sub">整片都好 = 策略穩健；只有單點好 = 過度擬合警訊（參數掃描為樣本內結果，非樣本外驗證）</p>
     <div class="controls"><button class="btn ghost" id="btSweepBtn">執行參數掃描</button>
     <span id="btSweepStatus" style="color:var(--muted);font-size:13px"></span></div>
     <div id="btSweep" class="chart"></div></div>`:""}
@@ -432,7 +454,7 @@ function renderBtResults(el, r, title, opts){
     <div class="tblWrap"><table class="sortable"><thead><tr><th>進場</th><th>方向</th><th>出場</th><th>報酬</th></tr></thead>
     <tbody>${[...r.trades].reverse().slice(0,40).map(t=>`<tr><td>${t.entry}</td>
       <td class="name">${t.dir}</td><td>${t.exit}</td><td>${FD.pill(t.ret*100)}</td></tr>`).join("")}</tbody></table></div></div>`:""}
-  <p class="sub" style="margin-top:12px">回測限制：未計稅費與滑價（成本欄可自行調高模擬）、未計股息再投資稅、期貨連續合約換月跳空未調整、過去績效不代表未來。</p>`;
+  <p class="sub" style="margin-top:12px">回測限制：無風險利率 = 0；Profit Factor 為各筆交易報酬加總之比（非金額加權）；月/年首尾為不完整期間；參數掃描為樣本內結果。未計稅費與滑價（成本欄可自行調高模擬）、未計股息再投資稅、期貨連續合約換月跳空未調整、過去績效不代表未來。</p>`;
   FD.makeSortable(el);
   const up=getComputedStyle(document.body).getPropertyValue("--up").trim();
   const dn=getComputedStyle(document.body).getPropertyValue("--down").trim();
@@ -446,7 +468,7 @@ function renderBtResults(el, r, title, opts){
     series:[
       {name:"策略",type:"line",data:eqData,showSymbol:false,lineStyle:{width:2.4,color:"#111214"},
        itemStyle:{color:"#111214"},areaStyle:{color:"rgba(0,0,0,.10)"}},
-      {name:"買入持有基準",type:"line",data:benchData,showSymbol:false,
+      {name:r.benchLabel||"基準",type:"line",data:benchData,showSymbol:false,
        lineStyle:{width:1.6,color:"#767a7e",type:"dashed"},itemStyle:{color:"#767a7e"}},
     ]});
   FD.echart($("#btDD"),{xAxis:{type:"time",...FD.AXIS},
@@ -456,13 +478,13 @@ function renderBtResults(el, r, title, opts){
       showSymbol:false,lineStyle:{width:1.6,color:"#f6465d"},itemStyle:{color:"#f6465d"},
       areaStyle:{color:"rgba(246,70,93,.18)"}}]});
   /* rolling */
-  const rollSharpe=[],rollVol=[];
-  for(let i=252;i<r.rets.length;i++){
-    const win=r.rets.slice(i-252,i);
-    const mean=win.reduce((a,b)=>a+b,0)/252;
-    const sd=Math.sqrt(win.reduce((a,b)=>a+(b-mean)**2,0)/251);
-    rollSharpe.push([r.dates[i],+(sd?mean/sd*Math.sqrt(252):0).toFixed(2)]);
-    rollVol.push([r.dates[i],+(sd*Math.sqrt(252)*100).toFixed(1)]);
+  const rollSharpe=[],rollVol=[], ppy=r.ppy||252;
+  for(let i=ppy;i<r.rets.length;i++){
+    const win=r.rets.slice(i-ppy,i);
+    const mean=win.reduce((a,b)=>a+b,0)/ppy;
+    const sd=Math.sqrt(win.reduce((a,b)=>a+(b-mean)**2,0)/(ppy-1));
+    rollSharpe.push([r.dates[i],+(sd?mean/sd*Math.sqrt(ppy):0).toFixed(2)]);
+    rollVol.push([r.dates[i],+(sd*Math.sqrt(ppy)*100).toFixed(1)]);
   }
   FD.echart($("#btRoll"),{legend:{textStyle:{color:"#767a7e"},top:0},
     xAxis:{type:"time",...FD.AXIS},
