@@ -8,6 +8,14 @@ const $ = (s, el=document) => el.querySelector(s) || document.createElement("div
 const $$ = (s, el=document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+const safeNewsUrl = value => {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return null;
+  try {
+    const u = new URL(value);
+    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password ? u.href : null;
+  } catch { return null; }
+};
+
 /* ---------- formatting ---------- */
 const fmt = FD.fmt = {
   num(x, d=2){ if(x==null||!isFinite(x)) return "—";
@@ -510,10 +518,15 @@ async function loadNews(el, limit=12){
   try{
     const d=await localJSON("news.json");
     const items=d.items.slice(0,limit);
-    el.innerHTML=items.map(n=>`<div class="newsItem">
-      <a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a>
+    el.innerHTML=items.map(n=>{
+      const url=safeNewsUrl(n.link);
+      const title=esc(n.title);
+      const headline=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${title}</a>`:`<span>${title}</span>`;
+      return `<div class="newsItem">
+      ${headline}
       ${n.desc?`<p>${esc(n.desc)}</p>`:""}
-      <small>${esc(n.source)} · ${esc(newsDate(n.date))}（台北）</small></div>`).join("")
+      <small>${esc(n.source)} · ${esc(newsDate(n.date))}（台北）</small></div>`;
+    }).join("")
       + srcLine("RSS 彙整 · 更新於 "+fmt.date(d.updated_at),"snap","定時快照");
   }catch(e){ el.innerHTML=`<div class="err">新聞載入失敗：${esc(e.message)}</div>`; }
 }
