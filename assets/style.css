@@ -258,3 +258,30 @@ input[type=range]{accent-color:#111214}
 .dtag.calc{color:#2b4acb;background:rgba(79,140,255,.13);border:1px solid rgba(79,140,255,.4)}
 .dtag.sim{color:#5f6368;background:rgba(0,0,0,.06);border:1px solid rgba(0,0,0,.22)}
 .netCard .dtag.sim,.aiBox .dtag{color:#e8e8ea;background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.4)}
+
+/* Compact overview; the original cover is optional via ?cover=1. */
+#pageTitle{font-size:24px}
+#colorToggle,.searchBox input{min-height:44px}
+.grid:has(>.kpi){gap:16px}
+@media(max-width:860px){
+  #entry{overflow-y:auto;overscroll-behavior:contain}
+  #entryIsland{position:relative;top:auto;margin:16px 0;width:max-content}
+  #entryMain{position:relative;padding:12px;min-height:0}
+  #entryFoot{position:relative;bottom:auto;margin:16px 0;padding-bottom:env(safe-area-inset-bottom)}
+  #entryWeekday{font-size:20px;letter-spacing:.32em}
+  #entryTitle{font-size:26px}
+  #entryChips{margin:8px 0}
+  #entryBtn{margin-top:8px;min-height:48px}
+  #main{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+  #bottomNav{gap:4px;background:rgba(247,247,248,.96);overflow-x:auto}
+  #bottomNav a{font-size:12px;min-height:44px}
+  #bottomNav a:not(.active){color:#404248}
+  #pageTitle{font-size:22px}
+  .grid:has(>.kpi){gap:8px}
+  .kpi{padding:12px 8px}
+  .kpi .label:has(.num){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;font-size:12px}
+  .kpi .label .num{grid-row:2;grid-column:1/-1;text-align:left}
+  .kpi .label .dtag{grid-area:1/2;padding-inline:6px}
+  .kpi .value{font-size:16px}
+  .kpi .delta{font-size:12px}
+}

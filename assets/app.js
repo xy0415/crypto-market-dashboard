@@ -1193,7 +1193,8 @@ function buildSearch(){
 function initEntry(){
   const entry=$("#entry");
   const deepLink=location.hash && location.hash!=="#/overview" && location.hash!=="#/";
-  if(deepLink || sessionStorage.getItem("fd-entered")==="1"){ entry.remove(); return; }
+  if(deepLink || new URLSearchParams(location.search).get("cover")!=="1"){ entry.remove(); return; }
+  entry.hidden=false;
   const now=new Date();
   const wd=now.toLocaleDateString("en-US",{timeZone:"Asia/Taipei",weekday:"long"}).toUpperCase();
   $("#entryWeekday").textContent=wd;
@@ -1252,7 +1253,6 @@ function initEntry(){
   }
   raf=requestAnimationFrame(frame);
   $("#entryBtn").onclick=()=>{
-    sessionStorage.setItem("fd-entered","1");
     entry.classList.add("hide");
     setTimeout(()=>entry.remove(),750);
   };
