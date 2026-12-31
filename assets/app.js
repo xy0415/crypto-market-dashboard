@@ -105,7 +105,7 @@ async function fetchJSON(url, opts={}){
       headers:opts.headers, body:opts.body, cache:"no-store"});
     if(!r.ok) throw new Error(url.split("/")[2]+" HTTP "+r.status);
     const data = opts.text ? await r.text() : await r.json();
-    FD.cache.set(key,{at:Date.now(),data});
+    if(ttl>0) FD.cache.set(key,{at:Date.now(),data});
     return data;
   } finally { clearTimeout(to); }
 }

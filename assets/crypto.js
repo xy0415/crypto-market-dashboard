@@ -2,9 +2,27 @@
 "use strict";
 const CRYPTO_TOP=["BTC","ETH","SOL","BNB","XRP","DOGE","ADA","AVAX","LINK","SUI","LTC","TRX","DOT","NEAR","UNI","AAVE","PEPE","SHIB","TON","XLM","HBAR","ICP","APT","ARB","OP","INJ","FIL","ATOM","ETC","BCH","TAO","ONDO","RENDER","FET","SEI","TIA","WIF","BONK","ENA","HYPE"];
 let cryptoState={sym:"BTCUSDT",interval:"1d"};
+// An invalid or delisted requested symbol can make Binance reject the entire batch.
+// Retry with the public all-symbol ticker only on a rejected batch (HTTP 400).
+async function fetchCryptoTickers(syms){
+  const base="https://data-api.binance.vision/api/v3/ticker/24hr";
+  let rows;
+  try{
+    rows=await FD.fetchJSON(base+"?symbols="+encodeURIComponent(JSON.stringify(syms)),{ttl:20000});
+  }catch(e){
+    if(!/HTTP 400$/.test(e.message))throw e;
+    rows=await FD.fetchJSON(base,{ttl:20000});
+  }
+  if(!Array.isArray(rows))throw Error("行情格式錯誤");
+  const wanted=new Set(syms);
+  const matched=rows.filter(t=>wanted.has(t.symbol)&&Number.isFinite(+t.lastPrice)&&+t.lastPrice>0&&Number.isFinite(+t.closeTime)&&+t.closeTime>0);
+  if(!matched.length)throw Error("主流幣行情缺失");
+  return matched;
+}
+
 
 FD.pages.crypto = {
-  title:"加密貨幣", sub:"現貨即時串流 · 合約資金費率 · DeFi · 穩定幣 · 鏈上",
+  title:"加密貨幣", sub:"現貨查詢快照 · 合約資金費率 · DeFi · 穩定幣 · 鏈上",
   async render(el){
     const version=FD.routeVersion;
     el.innerHTML=`
@@ -21,7 +39,7 @@ FD.pages.crypto = {
         </div>
         <div id="cChart" class="chart lg"></div>
         <div id="cChartSrc"></div></div>
-      <div class="card"><h3>現貨五檔委託簿</h3><p class="sub" id="depthSym">BTC/USDT · Binance</p>
+      <div class="card"><h3>現貨五檔委託簿</h3><p class="sub" id="depthSym">${cryptoState.sym.replace("USDT","/USDT")} · Binance</p>
         <div id="depthBox" class="loading">載入中…</div></div>
     </div>
     <div class="card" style="margin-top:14px"><h3>主流幣熱力圖（24h）</h3>
@@ -53,15 +71,17 @@ FD.pages.crypto = {
     </div>
     <div class="card" style="margin-top:14px"><h3>全部主流幣行情（Binance 現貨）</h3>
       <div id="cTable" class="loading">載入中…</div></div>`;
+    $("#cSym").value=cryptoState.sym;
+    $("#cInt").value=cryptoState.interval;
     const fmt=FD.fmt, cls=FD.cls;
     /* --- tickers --- */
     let tickers=[];
     try{
       const syms=CRYPTO_TOP.map(s=>s+"USDT");
-      tickers=await FD.fetchJSON("https://data-api.binance.vision/api/v3/ticker/24hr?symbols="+
-        encodeURIComponent(JSON.stringify(syms)),{ttl:20000});
+      tickers=await fetchCryptoTickers(syms);
       tickers.sort((a,b)=>+b.quoteVolume-+a.quoteVolume);
       const bySym=Object.fromEntries(tickers.map(t=>[t.symbol,t]));
+      const missing=syms.filter(s=>!bySym[s]);
       let globalHtml="";
       try{
         const g=await FD.fetchJSON("https://api.coingecko.com/api/v3/global",{ttl:300000});
@@ -90,7 +110,7 @@ FD.pages.crypto = {
         drawCryptoChart(); drawDepth();
         $("#cChart").scrollIntoView({behavior:"smooth",block:"center"});
       });
-      $("#cHeatSrc").innerHTML=FD.srcLine("Binance 現貨 24h ticker · 最新成交 "+fmt.date(Math.max(...tickers.map(t=>+t.closeTime))),"snap","查詢快照");
+      $("#cHeatSrc").innerHTML=FD.srcLine("Binance 現貨 24h ticker · 最新成交 "+fmt.date(Math.max(...tickers.map(t=>+t.closeTime)))+(missing.length?" · 未取得 "+missing.map(s=>s.replace("USDT","")).join("、"):""),"snap","查詢快照");
       $("#cTable").innerHTML=`<div class="tblWrap"><table class="sortable"><thead><tr>
         <th>幣種</th><th>價格 (USDT)</th><th>24h%</th><th>24h 高</th><th>24h 低</th><th>24h 成交額</th></tr></thead>
         <tbody>${tickers.map(t=>`<tr class="rowLink" data-sym="${t.symbol}">
@@ -105,6 +125,11 @@ FD.pages.crypto = {
       });
       FD.makeSortable(el);
     }catch(e){
+      if(version!==FD.routeVersion)return;
+      $("#cHeat").classList.remove("loading");
+      $("#cTable").classList.remove("loading");
+      $("#cHeat").textContent="行情載入失敗，請稍後重新整理";
+      $("#cTable").textContent="行情載入失敗，請稍後重新整理";
       $("#cryptoKpi").innerHTML=`<div class="err">Binance 連線失敗：${esc(e.message)}</div>`;
     }
     if(version!==FD.routeVersion)return;
@@ -117,6 +142,7 @@ FD.pages.crypto = {
     /* --- CoinGecko --- */
     try{
       const mk=await FD.fetchJSON("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=30&page=1&price_change_percentage=24h,7d",{ttl:300000});
+      if(version!==FD.routeVersion)return;
       $("#cgTable").innerHTML=`<div class="tblWrap"><table class="sortable"><thead><tr>
         <th>#</th><th>幣種</th><th>價格</th><th>24h%</th><th>7d%</th><th>市值</th></tr></thead>
         <tbody>${mk.map(c=>`<tr><td>${c.market_cap_rank}</td>
@@ -126,9 +152,10 @@ FD.pages.crypto = {
           <td>${fmt.money(c.market_cap)}</td></tr>`).join("")}</tbody></table></div>`
         +FD.srcLine("CoinGecko markets · 快取 5 分鐘","snap","查詢快照");
       FD.makeSortable(el);
-    }catch(e){ $("#cgTable").innerHTML=`<div class="err">CoinGecko 載入失敗（免費額度限制，稍後重試）：${esc(e.message)}</div>`; }
+    }catch(e){ if(version!==FD.routeVersion)return; $("#cgTable").innerHTML=`<div class="err">CoinGecko 載入失敗（免費額度限制，稍後重試）：${esc(e.message)}</div>`; }
     try{
       const cats=await FD.fetchJSON("https://api.coingecko.com/api/v3/coins/categories",{ttl:600000});
+      if(version!==FD.routeVersion)return;
       const intl=document.body.classList.contains("intl");
       const upRgb=intl? "14,203,129":"246,70,93", dnRgb=intl? "246,70,93":"14,203,129";
       const data=cats.filter(c=>c.market_cap>0).sort((a,b)=>b.market_cap-a.market_cap).slice(0,24)
@@ -140,13 +167,14 @@ FD.pages.crypto = {
           label:{color:"#fff",fontSize:11,formatter:p=>p.name},
           itemStyle:{borderColor:"#f6f6f6",borderWidth:2,gapWidth:2}}]});
       $("#cgCatSrc").innerHTML=FD.srcLine("CoinGecko categories","snap","查詢快照");
-    }catch(e){ $("#cgCat").innerHTML=`<div class="err">類別資料載入失敗：${esc(e.message)}</div>`; }
+    }catch(e){ if(version!==FD.routeVersion)return; $("#cgCat").innerHTML=`<div class="err">類別資料載入失敗：${esc(e.message)}</div>`; }
     /* --- Hyperliquid funding / OI --- */
     try{
       const [meta,ctxs]=await FD.fetchJSON("https://api.hyperliquid.xyz/info",{
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({type:"metaAndAssetCtxs"}),ttl:60000});
-      const rows=meta.universe.map((u,i)=>({coin:u.name,...ctxs[i]}))
+      if(version!==FD.routeVersion)return;
+      const rows=meta.universe.map((u,i)=>({coin:u.name,...ctxs[i],isDelisted:u.isDelisted===true}))
         .filter(r=>!r.isDelisted && +r.openInterest>0)
         .map(r=>({coin:r.coin,funding:+r.funding*100,oi:+r.openInterest*+r.markPx,
                   mark:+r.markPx,vol:+r.dayNtlVlm}));
@@ -163,6 +191,7 @@ FD.pages.crypto = {
           <td>${fmt.money(r.vol)}</td><td>${fmt.pct(r.funding,4)}</td></tr>`).join("")}</tbody></table></div>`
         +FD.srcLine("Hyperliquid · OI 以標記價格換算 USD","snap","查詢快照");
     }catch(e){
+      if(version!==FD.routeVersion)return;
       $("#fundBox").innerHTML=`<div class="err">Hyperliquid 載入失敗：${esc(e.message)}</div>`;
       $("#oiBox").innerHTML="";
     }
@@ -174,16 +203,17 @@ FD.pages.crypto = {
         FD.fetchJSON("https://www.binance.com/fapi/v1/premiumIndex?symbol=ETHUSDT",{ttl:60000}),
         FD.fetchJSON("https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp="+(Date.now()-86400000)+"&end_timestamp="+Date.now()+"&resolution=3600",{ttl:300000}).catch(()=>null),
       ]);
+      if(version!==FD.routeVersion)return;
       const dvolLast=dvol?.result?.data?.at(-1)?.[4];
       $("#derivBox").innerHTML=`<div class="statGrid">
         <div class="stat"><small>BTC 資金費率 (8h)</small><b>${fmt.pct(+premB.lastFundingRate*100,4)}</b></div>
         <div class="stat"><small>BTC 標記價格</small><b>${fmt.num(+premB.markPrice)}</b></div>
         <div class="stat"><small>BTC 未平倉 (Binance)</small><b>${fmt.num(+oiB.openInterest,0)} BTC</b></div>
         <div class="stat"><small>ETH 資金費率 (8h)</small><b>${fmt.pct(+premE.lastFundingRate*100,4)}</b></div>
-        <div class="stat"><small>BTC DVOL 隱含波動</small><b>${dvolLast?fmt.num(dvolLast,1)+"%":"—"}</b></div>
+        <div class="stat"><small>BTC DVOL 隱含波動</small><b>${Number.isFinite(dvolLast)?fmt.num(dvolLast,1)+"%":"—"}</b></div>
         <div class="stat"><small>下次資金結算</small><b>${fmt.date(+premB.nextFundingTime)}</b></div>
         </div>`+FD.srcLine("Binance 合約 (www.binance.com/fapi) + Deribit DVOL","snap","查詢快照");
-    }catch(e){ $("#derivBox").innerHTML=`<div class="err">合約指標載入失敗：${esc(e.message)}</div>`; }
+    }catch(e){ if(version!==FD.routeVersion)return; $("#derivBox").innerHTML=`<div class="err">合約指標載入失敗：${esc(e.message)}</div>`; }
     /* --- onchain --- */
     try{
       const [fees,height,hash]=await Promise.all([
@@ -191,6 +221,7 @@ FD.pages.crypto = {
         FD.fetchJSON("https://mempool.space/api/blocks/tip/height",{ttl:60000}),
         FD.fetchJSON("https://mempool.space/api/v1/mining/hashrate/1m",{ttl:600000}).catch(()=>null),
       ]);
+      if(version!==FD.routeVersion)return;
       const hr=hash?.hashrates?.at(-1)?.avgHashrate;
       $("#chainBox").innerHTML=`<div class="statGrid">
         <div class="stat"><small>區塊高度</small><b>${(+height).toLocaleString()}</b></div>
@@ -199,10 +230,11 @@ FD.pages.crypto = {
         <div class="stat"><small>經濟手續費</small><b>${fees.economyFee} sat/vB</b></div>
         <div class="stat"><small>全網算力</small><b>${hr?(hr/1e18).toFixed(0)+" EH/s":"—"}</b></div>
         </div>`+FD.srcLine("mempool.space","snap","查詢快照");
-    }catch(e){ $("#chainBox").innerHTML=`<div class="err">鏈上資料載入失敗：${esc(e.message)}</div>`; }
+    }catch(e){ if(version!==FD.routeVersion)return; $("#chainBox").innerHTML=`<div class="err">鏈上資料載入失敗：${esc(e.message)}</div>`; }
     /* --- DeFi --- */
     try{
       const chains=await FD.fetchJSON("https://api.llama.fi/v2/chains",{ttl:600000});
+      if(version!==FD.routeVersion)return;
       const top=chains.sort((a,b)=>b.tvl-a.tvl).slice(0,12);
       FD.echart($("#tvlChart"),{tooltip:{formatter:p=>`${p.name}<br>TVL ${fmt.money(p.value)}`},
         xAxis:{type:"value",...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,formatter:v=>fmt.money(v)}},
@@ -212,9 +244,10 @@ FD.pages.crypto = {
           itemStyle:{color:"#6e6e73",borderRadius:[0,6,6,0]},
           label:{show:true,position:"right",color:"#767a7e",formatter:p=>fmt.money(p.value)}}]});
       $("#tvlSrc").innerHTML=FD.srcLine("DefiLlama chains","snap","查詢快照");
-    }catch(e){ $("#tvlChart").innerHTML=`<div class="err">TVL 載入失敗：${esc(e.message)}</div>`; }
+    }catch(e){ if(version!==FD.routeVersion)return; $("#tvlChart").innerHTML=`<div class="err">TVL 載入失敗：${esc(e.message)}</div>`; }
     try{
       const st=await FD.fetchJSON("https://stablecoins.llama.fi/stablecoins?includePrices=true",{ttl:600000});
+      if(version!==FD.routeVersion)return;
       const all=st.peggedAssets.map(a=>({name:a.name,symbol:a.symbol,
         mcap:a.circulating?.peggedUSD||0})).filter(r=>r.mcap>0)
         .sort((a,b)=>b.mcap-a.mcap);
@@ -224,7 +257,7 @@ FD.pages.crypto = {
         <tbody>${rows.map(r=>`<tr><td class="name"><b>${esc(r.symbol)}</b> <small style="color:var(--faint)">${esc(r.name)}</small></td>
           <td>${fmt.money(r.mcap)}</td><td>${(r.mcap/total*100).toFixed(1)}%</td></tr>`).join("")}</tbody></table></div>`
         +FD.srcLine(`DefiLlama Stablecoins · 占比分母為全部 ${all.length} 種穩定幣總流通量 ${fmt.money(total)}`,"snap","查詢快照");
-    }catch(e){ $("#stableBox").innerHTML=`<div class="err">穩定幣資料載入失敗：${esc(e.message)}</div>`; }
+    }catch(e){ if(version!==FD.routeVersion)return; $("#stableBox").innerHTML=`<div class="err">穩定幣資料載入失敗：${esc(e.message)}</div>`; }
   }
 };
 
