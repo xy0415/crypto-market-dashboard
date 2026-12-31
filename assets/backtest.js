@@ -1,35 +1,65 @@
-/* Deep backtest engine: multi-asset, multi-strategy, full risk analytics.
-   Signals are computed at close t-1 and applied to return t (no lookahead).
-   Prices are dividend-adjusted (Yahoo adjclose / Binance spot close). */
+/* Signals use the previous close. Orders execute at the next open. */
 "use strict";
 const BT = { mode:"single", result:null };
+const BT_DAY=86400000;
 
+function btPositive(x){
+  if(!Number.isFinite(x)||x<=0) throw new Error("價格或淨值無效，資金可能已耗盡");
+  return x;
+}
+function btCheckSymbol(sym,row){
+  if(/=F$|^\^(IRX|FVX|TNX|TYX)$/.test(sym)||row?.cat==="futures"||row?.ccy==="%"||row?.sub?.includes("殖利率"))
+    throw new Error(sym+" 為期貨或殖利率，不支援投資報酬回測");
+}
+function btValidate(s){
+  btCheckSymbol(s.sym,s);
+  if(!s.dates.length||[s.o,s.c].some(a=>a?.length!==s.dates.length))
+    throw new Error("日線資料不足或長度不符");
+  let prev;
+  s.dates.forEach((d,i)=>{
+    const t=Date.parse(d);
+    if(!Number.isFinite(t)||new Date(t).toISOString().slice(0,10)!==d||
+       (i&&(t<=prev||t-prev>(s.ppy===365?1:14)*BT_DAY)))
+      throw new Error((s.sym||"")+" 日期重複、順序錯誤或日線缺漏 "+d);
+    prev=t;
+    btPositive(s.o[i]); btPositive(s.c[i]);
+  });
+  return s;
+}
 async function btLoadSeries(sym){
-  if(sym.endsWith("USDT") && !FD.bySym[sym]){
-    const key="bt:"+sym;
-    if(FD.cache.has(key)) return FD.cache.get(key).data;
-    let all=[], start=Date.UTC(2017,0,1);
-    for(let i=0;i<5;i++){
-      const kl=await FD.fetchJSON(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1d&limit=1000&startTime=${start}`,{ttl:3600000,timeout:20000});
-      if(!kl.length) break;
-      all=all.concat(kl);
-      start=kl.at(-1)[0]+86400000;
+  const row=FD.bySym[sym];
+  btCheckSymbol(sym,row);
+  if(sym.endsWith("USDT")&&!row){
+    const key="bt:"+sym, hit=FD.cache.get(key), now=Date.now();
+    if(hit&&now-hit.at<3600000&&Math.floor(now/BT_DAY)===Math.floor(hit.at/BT_DAY)) return hit.data;
+    const all=[];
+    let start=Date.UTC(2017,0,1);
+    while(start<now){
+      const kl=await FD.fetchJSON(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1d&limit=1000&startTime=${start}`,{ttl:0,timeout:20000});
+      if(!Array.isArray(kl)) throw new Error("日線格式錯誤");
+      for(const k of kl){
+        if(!Number.isSafeInteger(k[0])||k[0]%BT_DAY||k[0]<start||k[6]!==k[0]+BT_DAY-1)
+          throw new Error("日線時間錯誤");
+        if(k[6]<now) all.push(k);
+      }
       if(kl.length<1000) break;
+      start=kl.at(-1)[0]+BT_DAY;
     }
-    const data={sym,name:sym.replace("USDT","")+" 加密貨幣",ppy:365,
+    const data=btValidate({sym,name:sym.replace("USDT","")+" 加密貨幣",ppy:365,ccy:"USDT",
       dates:all.map(k=>new Date(k[0]).toISOString().slice(0,10)),
       c:all.map(k=>+k[4]), adj:all.map(k=>+k[4]), rawC:all.map(k=>+k[4]),
-      o:all.map(k=>+k[1]),h:all.map(k=>+k[2]),l:all.map(k=>+k[3]),v:all.map(k=>+k[5])};
-    FD.cache.set(key,{at:Date.now(),data});
+      o:all.map(k=>+k[1]),h:all.map(k=>+k[2]),l:all.map(k=>+k[3]),v:all.map(k=>+k[5])});
+    FD.cache.set(key,{at:now,data});
     return data;
   }
   const h=await FD.loadHistory(sym);
-  /* trim leading bars whose adjclose is missing (null) */
-  const first=h.adj.findIndex(x=>x!=null);
-  const cut=first>0? first:0;
-  const sl=a=>a.slice(cut);
-  return {...h, dates:sl(h.dates), o:sl(h.o), h:sl(h.h), l:sl(h.l),
-          v:sl(h.v), adj:sl(h.adj), rawC:sl(h.c), c:sl(h.adj), ppy:252};
+  const cut=h.adj.findIndex(x=>x!=null);
+  if(cut<0) throw new Error("缺少還原收盤價");
+  const sl=a=>a?.slice(cut);
+  const rawC=sl(h.c), c=sl(h.adj);
+  const o=sl(h.o)?.map((x,i)=>btPositive(x)*c[i]/btPositive(rawC[i]));
+  return btValidate({...row,...h,sym,dates:sl(h.dates),o,h:sl(h.h),l:sl(h.l),
+    v:sl(h.v),adj:c,rawC,c,ppy:252});
 }
 
 /* ---------- strategy position generators (pos[i] = exposure during day i) ---------- */
@@ -58,6 +88,7 @@ function btPositions(strategy, s, p, longShort){
   }
   if(strategy==="donchian"){
     /* restore h/l to the adjusted scale via adj/close ratio before comparing */
+    if([s.h,s.l].some(a=>a?.length!==n||a.some(x=>!Number.isFinite(x)||x<=0))) throw new Error("高低價資料無效");
     const adjH=s.h.map((x,i)=>s.rawC?.[i]? x*c[i]/s.rawC[i] : x);
     const adjL=s.l.map((x,i)=>s.rawC?.[i]? x*c[i]/s.rawC[i] : x);
     let state=0;
@@ -99,15 +130,19 @@ function btPositions(strategy, s, p, longShort){
 /* ---------- metrics ---------- */
 function btMetrics(dates, rets, benchRets, ppy=252){
   const n=rets.length;
-  let eq=1, peak=1, mdd=0, mddStart=0, peakIdx=0, ddDur=0, curDD=0;
+  if(n<2||dates.length!==n||!Number.isFinite(ppy)||ppy<=0||
+     (benchRets&&(benchRets.length!==n||benchRets.some(x=>!Number.isFinite(x)||x<=-1))))
+    throw new Error("報酬資料不足或無效");
+  let eq=1, peak=1, mdd=0, ddDur=0, curDD=0;
   const equity=[1], dd=[0];
-  rets.forEach((r,i)=>{ eq*=1+r; equity.push(eq);
-    if(eq>peak){peak=eq;peakIdx=i;curDD=0;} else curDD++;
+  rets.forEach((r,i)=>{ eq=btPositive(eq*(1+r)); equity.push(eq);
+    if(eq>=peak){peak=eq;curDD=0;} else curDD++;
     ddDur=Math.max(ddDur,curDD);
-    const d=eq/peak-1; dd.push(d); if(d<mdd){mdd=d;mddStart=peakIdx;} });
-  const years=n/ppy;
+    const d=eq/peak-1; dd.push(d); if(d<mdd){mdd=d;} });
+  const years=btPositive((Date.parse(dates.at(-1))-Date.parse(dates[0]))/BT_DAY/365.2425);
   const total=eq-1;
-  const cagr=Math.pow(eq,1/years)-1;
+  const annual=Math.expm1(Math.log(eq)/years);
+  const cagr=Number.isFinite(annual*100)?annual:null;
   const mean=rets.reduce((a,b)=>a+b,0)/n;
   const sd=Math.sqrt(rets.reduce((a,b)=>a+(b-mean)**2,0)/(n-1));
   const downside=rets.filter(r=>r<0);
@@ -136,119 +171,139 @@ function btMetrics(dates, rets, benchRets, ppy=252){
     alpha=beta!=null?(mean-beta*bm)*ppy:null;
     corr=sd&&bvar? cov/(sd*Math.sqrt(bvar)):null;
   }
-  return {equity,dd,total,cagr,vol:sd*Math.sqrt(ppy),sharpe,sortino,
-    calmar:mdd?cagr/Math.abs(mdd):0,mdd,ddDur,monthly,yearly,
+  const result={equity,dd,total,cagr,vol:sd*Math.sqrt(ppy),sharpe,sortino,
+    calmar:mdd&&cagr!=null?cagr/Math.abs(mdd):null,mdd,ddDur,monthly,yearly,
     bestDay:Math.max(...rets),worstDay:Math.min(...rets),
     bestMonth:Math.max(...mVals),worstMonth:Math.min(...mVals),
     winDays:rets.filter(r=>r>0).length/n,var95,cvar,skew,kurt,ulcer,
     recovery:mdd?total/Math.abs(mdd):0,beta,alpha,corr,years};
+  if(Object.values(result).some(x=>typeof x==="number"&&!Number.isFinite(x)))
+    throw new Error("績效數值超出範圍");
+  return result;
 }
-function btTrades(dates,pos,rets){
-  const trades=[]; let entry=null;
-  for(let i=0;i<pos.length;i++){
-    const cur=pos[i], prev=i?pos[i-1]:0;
-    if(cur!==prev){
-      if(entry && prev!==0){
-        trades.push({...entry,exit:dates[i],ret:entry.eq-1});
-        entry=null;
-      }
-      if(cur!==0) entry={entry:dates[i],dir:cur>0?"多":"空",eq:1};
-    }
-    if(entry) entry.eq*=1+rets[i];
-  }
-  if(entry) trades.push({...entry,exit:dates.at(-1)+"（未平倉）",ret:entry.eq-1});
-  return trades;
-}
-function btRunSingle(s, strategy, p, opts){
-  const startIdx=s.dates.findIndex(d=>d>=opts.from);
-  const endIdx=s.dates.reduce((acc,d,i)=>d<=opts.to?i:acc,0);
-  if(startIdx<0||endIdx<=startIdx) throw new Error("選定期間內資料不足");
-  /* indicators warm up on the full history; performance is only
-     measured inside the selected period */
-  const posFull=btPositions(strategy,s,p,opts.longShort);
-  const assetRetsFull=s.c.map((x,i)=>i?x/s.c[i-1]-1:0);
+function btRange(dates,opts){
+  const start=dates.findIndex(d=>d>=opts.from), end=dates.findLastIndex(d=>d<=opts.to);
+  if(start<0||end<=start) throw new Error("選定期間至少需要兩個交易日");
   const cost=opts.costBps/10000;
-  const dates=s.dates.slice(startIdx,endIdx+1);
-  const pos=posFull.slice(startIdx,endIdx+1);
-  const rets=[], bench=[];
-  for(let i=startIdx+1;i<=endIdx;i++){
-    let r=posFull[i]*assetRetsFull[i]-Math.abs(posFull[i]-posFull[i-1])*cost;
-    if(strategy==="buyhold"&&i===startIdx+1) r-=cost;  /* one entry cost */
-    rets.push(r); bench.push(assetRetsFull[i]);
-  }
-  const ppy=s.ppy||252;
-  const m=btMetrics(dates.slice(1),rets,bench,ppy);
-  const bm=btMetrics(dates.slice(1),bench,null,ppy);
+  if(!Number.isFinite(cost)||cost<0||cost>=1) throw new Error("交易成本無效");
+  btPositive(opts.capital??1);
+  return {start,end,cost,dates:dates.slice(start,end+1)};
+}
+function btRunSingle(s,strategy,p,opts){
+  btValidate(s);
+  const {start,end,cost,dates}=btRange(s.dates,opts);
+  const pos=btPositions(strategy,s,p,opts.longShort).slice(start,end+1);
   const continuous=strategy==="voltarget";
-  const trades=continuous? [] : btTrades(dates,pos,[0,...rets]);
-  const wins=trades.filter(t=>t.ret>0), losses=trades.filter(t=>t.ret<=0);
-  return {dates:dates.slice(1),rets,bench,pos:pos.slice(1),m,bm,trades,ppy,
-    benchLabel:"買入持有基準",
-    tradeNote:continuous? "連續調倉，不計交易筆數":null,
+  const rets=[], bench=[], trades=[];
+  let held=0, trade=null;
+  function finish(exit,open){
+    trades.push({...trade,exit,open,ret:trade.eq-1});
+    trade=null;
+  }
+  for(let i=start;i<=end;i++){
+    const target=pos[i-start], gap=i===start?1:s.o[i]/s.c[i-1], day=s.c[i]/s.o[i];
+    const overnight=btPositive(1+held*(gap-1));
+    const atOpen=held*gap/overnight;
+    const closing=atOpen*target<=0;
+    const exit=closing?Math.abs(atOpen)*cost:0;
+    const entry=closing?Math.abs(target)*cost:Math.abs(target-atOpen)*cost;
+    const afterExit=btPositive(1-exit);
+    const afterFees=btPositive(afterExit-entry);
+    const intraday=btPositive(1+target*(day-1));
+    rets.push(btPositive(overnight*afterFees*intraday)-1);
+    bench.push((i===start?1-cost:gap)*day-1);
+    if(!continuous){
+      if(trade){
+        trade.eq*=overnight*afterExit;
+        if(closing) finish(s.dates[i],false);
+      }
+      if(target&&!trade) trade={entry:s.dates[i],dir:target>0?"多":"空",eq:1};
+      if(trade) trade.eq=btPositive(trade.eq*(afterFees/afterExit)*intraday);
+    }
+    held=target*day/intraday;
+  }
+  if(trade) finish(dates.at(-1)+"（未平倉）",true);
+  const ppy=s.ppy||252;
+  const m=btMetrics(dates,rets,bench,ppy), bm=btMetrics(dates,bench,null,ppy);
+  const closed=trades.filter(t=>!t.open);
+  const wins=closed.filter(t=>t.ret>0), losses=closed.filter(t=>t.ret<0);
+  const sum=a=>a.reduce((v,t)=>v+t.ret,0);
+  return {dates,rets,bench,pos,m,bm,trades,ppy,rejected:s.quality?.rejected,closedCount:closed.length,
+    benchLabel:"買入持有基準",tradeNote:continuous?"連續調倉，不計交易筆數":null,
     exposure:pos.filter(x=>x!==0).length/pos.length,
-    winRate:trades.length?wins.length/trades.length:0,
-    avgWin:wins.length?wins.reduce((a,t)=>a+t.ret,0)/wins.length:0,
-    avgLoss:losses.length?losses.reduce((a,t)=>a+t.ret,0)/losses.length:0,
-    profitFactor:losses.length&&losses.reduce((a,t)=>a+t.ret,0)!==0?
-      wins.reduce((a,t)=>a+t.ret,0)/Math.abs(losses.reduce((a,t)=>a+t.ret,0)):null,
-    capital:opts.capital};
+    winRate:closed.length?wins.length/closed.length:null,
+    avgWin:wins.length?sum(wins)/wins.length:null,
+    avgLoss:losses.length?sum(losses)/losses.length:null,
+    profitFactor:losses.length?sum(wins)/-sum(losses):null,capital:opts.capital};
 }
 
-/* ---------- portfolio backtest ---------- */
-async function btRunPortfolio(syms, mode, p, opts){
-  const series=await Promise.all(syms.map(btLoadSeries));
-  const maps=series.map(s=>Object.fromEntries(s.dates.map((d,i)=>[d,s.c[i]])));
-  /* keep full common history for indicator warm-up; measure only the
-     selected period */
-  const allDates=series[0].dates.filter(d=>maps.every(m=>m[d]!=null));
-  const prices=maps.map(m=>allDates.map(d=>m[d]));
-  const assetRets=prices.map(c=>c.map((x,i)=>i?x/c[i-1]-1:0));
-  const startIdx=allDates.findIndex(d=>d>=opts.from);
-  const endIdx=allDates.reduce((acc,d,i)=>d<=opts.to?i:acc,0);
-  if(startIdx<0||endIdx<=startIdx) throw new Error("選定期間內資料不足");
-  const dates=allDates.slice(startIdx,endIdx+1);
-  const k=syms.length;
-  let weights=Array(k).fill(1/k);
-  const rets=[], bench=[];
-  let lastMonth=allDates[startIdx].slice(0,7);
-  const cost=opts.costBps/10000;
-  for(let i=startIdx+1;i<=endIdx;i++){
-    const month=allDates[i].slice(0,7);
-    if(month!==lastMonth){
-      lastMonth=month;
-      let target;
-      if(mode==="equal") target=Array(k).fill(1/k);
-      else if(mode==="momentum"){
-        const scores=prices.map(c=>c[i-1]/c[Math.max(0,i-1-p.lookback)]-1);
-        const order=scores.map((v,j)=>[v,j]).sort((a,b)=>b[0]-a[0]);
-        target=Array(k).fill(0);
-        order.slice(0,Math.min(p.topN,k)).forEach(([,j])=>target[j]=1/Math.min(p.topN,k));
-      }else{ /* inverse vol */
-        const vols=assetRets.map(r=>{ const win=r.slice(i-60,i);
-          const m=win.reduce((a,b)=>a+b,0)/win.length;
-          return Math.sqrt(win.reduce((a,b)=>a+(b-m)**2,0)/Math.max(1,win.length-1))||0.01; });
-        const inv=vols.map(v=>1/v), sum=inv.reduce((a,b)=>a+b,0);
-        target=inv.map(v=>v/sum);
-      }
-      const turnover=target.reduce((a,w,j)=>a+Math.abs(w-weights[j]),0);  /* both sides charged */
-      weights=target;
-      rets.push(weights.reduce((a,w,j)=>a+w*assetRets[j][i],0)-turnover*cost);
-    }else{
-      rets.push(weights.reduce((a,w,j)=>a+w*assetRets[j][i],0));
-    }
-    bench.push(assetRets.reduce((a,r)=>a+r[i]/k,0));
-    /* drift weights */
-    const grown=weights.map((w,j)=>w*(1+assetRets[j][i]));
-    const sum=grown.reduce((a,b)=>a+b,0);
-    if(sum>0) weights=grown.map(w=>w/sum);
+/* Monthly targets use only completed bars before the open. */
+function btTarget(prices,returns,i,mode,p){
+  const k=prices.length, equal=Array(k).fill(1/k);
+  if(mode==="equal") return equal;
+  if(mode==="momentum"){
+    if(!Number.isInteger(p.lookback)||p.lookback<1||!Number.isInteger(p.topN)||p.topN<1)
+      throw new Error("動量參數無效");
+    if(i<=p.lookback) return equal;
+    const order=prices.map((c,j)=>[c[i-1]/c[i-1-p.lookback],j]).sort((a,b)=>b[0]-a[0]);
+    const n=Math.min(k,p.topN), target=Array(k).fill(0);
+    order.slice(0,n).forEach(([,j])=>target[j]=1/n);
+    return target;
   }
-  const ppy=series.every(s=>s.ppy===365)? 365:252;
-  const m=btMetrics(dates.slice(1),rets,bench,ppy);
-  const bm=btMetrics(dates.slice(1),bench,null,ppy);
-  return {dates:dates.slice(1),rets,bench,m,bm,trades:[],exposure:1,ppy,
-    benchLabel:"等權重每日再平衡基準",tradeNote:null,
-    winRate:m.winDays,avgWin:0,avgLoss:0,profitFactor:null,capital:opts.capital,
-    finalWeights:weights,syms};
+  if(i<21) return equal;
+  const vols=returns.map(r=>{
+    const win=r.slice(Math.max(1,i-60),i);
+    const mean=win.reduce((a,b)=>a+b,0)/win.length;
+    return Math.sqrt(win.reduce((a,b)=>a+(b-mean)**2,0)/(win.length-1));
+  });
+  if(vols.some(v=>!Number.isFinite(v)||v<1e-12)) return equal;
+  const sum=vols.reduce((a,v)=>a+1/v,0);
+  return vols.map(v=>1/v/sum);
+}
+
+async function btRunPortfolio(syms,mode,p,opts){
+  if(syms.length<2||new Set(syms).size!==syms.length) throw new Error("請選至少兩檔不同標的");
+  const series=await Promise.all(syms.map(btLoadSeries));
+  const first=series[0], k=series.length;
+  if(series.some(s=>!s.ccy||s.ccy!==first.ccy||s.ppy!==first.ppy))
+    throw new Error("組合須使用相同幣別及交易日曆，未模擬匯兌");
+  const from=series.map(s=>s.dates[0]).sort().at(-1);
+  const to=series.map(s=>s.dates.at(-1)).sort()[0];
+  const allDates=first.dates.filter(d=>d>=from&&d<=to&&d<=opts.to);
+  const {start,end,cost,dates}=btRange(allDates,opts);
+  const offsets=series.map(s=>s.dates.indexOf(allDates[0]));
+  if(series.some((s,j)=>allDates.some((d,i)=>s.dates[offsets[j]+i]!==d)))
+    throw new Error("交易日曆不一致或日線缺漏，無法合併");
+  const prices=series.map((s,j)=>s.c.slice(offsets[j],offsets[j]+allDates.length));
+  const returns=prices.map(c=>c.map((x,i)=>i?x/c[i-1]-1:0));
+  function simulate(method){
+    let weights=Array(k).fill(0);
+    const rets=[];
+    function drift(ratios){
+      const grown=weights.map((w,j)=>w*ratios[j]);
+      const factor=btPositive(grown.reduce((a,b)=>a+b,0));
+      weights=grown.map(x=>x/factor);
+      return factor;
+    }
+    for(let i=start;i<=end;i++){
+      const opens=series.map((s,j)=>s.o[offsets[j]+i]);
+      let factor=i===start?1:drift(opens.map((x,j)=>x/prices[j][i-1]));
+      if(i===start||allDates[i].slice(0,7)!==allDates[i-1].slice(0,7)){
+        const target=btTarget(prices,returns,i,method,p);
+        const turnover=target.reduce((a,w,j)=>a+Math.abs(w-weights[j]),0);
+        factor*=btPositive(1-cost*turnover);
+        weights=target;
+      }
+      rets.push(factor*drift(opens.map((x,j)=>prices[j][i]/x))-1);
+    }
+    return {rets,weights};
+  }
+  const {rets,weights}=simulate(mode), bench=simulate("equal").rets, ppy=first.ppy;
+  const m=btMetrics(dates,rets,bench,ppy), bm=btMetrics(dates,bench,null,ppy);
+  return {dates,rets,bench,m,bm,trades:[],exposure:1,ppy,
+    benchLabel:"等權重月再平衡基準",tradeNote:null,
+    winRate:null,avgWin:null,avgLoss:null,profitFactor:null,capital:opts.capital,
+    rejected:series.reduce((n,s)=>n+(s.quality?.rejected||0),0),finalWeights:weights,syms};
 }
 
 /* ---------- UI ---------- */
@@ -300,7 +355,7 @@ FD.pages.backtest = {
         <button class="btn" id="btRun">▶ 執行回測</button>
         <span id="btStatus" style="color:var(--muted);font-size:13px"></span>
       </div>
-      <p class="sub" style="margin:0">資料：Yahoo 還原權息日線 / Binance 現貨日線。指標以完整歷史暖機、只在選定期間計績效；訊號於收盤產生、隔日報酬執行；成本依部位變化（turnover）雙邊計算，買入持有收一次進場成本。夏普/Sortino 以無風險利率 = 0 計算；加密貨幣年化因子 365、其餘 252。期貨為連續合約，換月跳空未調整，請留意。</p>
+      <p class="sub" style="margin:0">資料：Yahoo 還原權息日線 / Binance 現貨日線。指標以完整歷史暖機、只在選定期間計績效；訊號於收盤產生、次一交易日開盤執行，隔夜損益歸原持倉；成本依部位變化（turnover）雙邊計算，買入持有收一次進場成本。夏普/Sortino 以無風險利率 = 0 計算；加密貨幣年化因子 365、其餘 252。期貨與殖利率不支援回測。指數及外匯僅模擬價格變動。組合限同幣別、同交易日曆，首日與每月首個開盤調倉，基準同樣計費。動量歷史不足、逆波動不足 20 筆報酬或波動為零時採等權。</p>
     </div>
     <div id="btResults"></div>`;
     const paramDefs={
@@ -323,9 +378,9 @@ FD.pages.backtest = {
     const baskets={
       "台股核心":["2330.TW","2317.TW","2454.TW","2881.TW","0050.TW","0056.TW"],
       "美股科技":["AAPL","MSFT","NVDA","AMZN","GOOGL","META","AVGO","TSLA"],
-      "全球資產配置":["SPY","EFA","EEM","TLT","GLD","VNQ","BTCUSDT"],
-      "股債平衡":["SPY","QQQ","TLT","IEF","GLD","0050.TW"],
-      "商品與避險":["GC=F","SI=F","CL=F","HG=F","ZW=F","DX-Y.NYB"],
+      "全球資產配置":["SPY","EFA","EEM","TLT","GLD","VNQ"],
+      "股債平衡":["SPY","QQQ","TLT","IEF","GLD"],
+      "商品與避險":["GLD","SLV","USO"],
     };
     let picked=new Set(baskets["全球資產配置"]);
     const pickPool=[...FD.universe.map(r=>r.sym),"BTCUSDT","ETHUSDT","SOLUSDT"];
@@ -355,7 +410,7 @@ FD.pages.backtest = {
       btn.disabled=true; status.textContent="載入歷史資料並計算中…";
       try{
         const opts={from:$("#btFrom").value,to:$("#btTo").value,
-          capital:+$("#btCapital").value||1000000,costBps:+$("#btCost").value||0,
+          capital:+$("#btCapital").value,costBps:+$("#btCost").value,
           longShort:$("#btDir").value==="both"};
         let result, title;
         if(BT.mode==="single"){
@@ -374,7 +429,7 @@ FD.pages.backtest = {
           title=`投資組合（${syms.length} 檔）· ${$("#btPortMode").selectedOptions[0].textContent}`;
         }
         BT.result=result;
-        status.textContent=`完成：${result.dates[0]} ~ ${result.dates.at(-1)}，共 ${result.dates.length} 個交易日`;
+        status.textContent=`完成：${result.dates[0]} ~ ${result.dates.at(-1)}，共 ${result.dates.length} 個交易日${result.rejected?`，排除異常資料 ${result.rejected} 筆，期間可能有缺口`:""}`;
         renderBtResults($("#btResults"),result,title,opts);
       }catch(e){
         status.textContent="";
@@ -389,7 +444,7 @@ FD.pages.backtest = {
 function renderBtResults(el, r, title, opts){
   const fmt=FD.fmt, cls=FD.cls, m=r.m, bm=r.bm;
   const pc=(x,d=1)=>x==null?"—":fmt.pct(x*100,d);
-  const finalCap=r.capital*(1+m.total);
+  const finalCap=btPositive(r.capital*m.equity.at(-1));
   const kpis=[
     ["總報酬",pc(m.total),m.total],["年化報酬 CAGR",pc(m.cagr),m.cagr],
     ["期末資金",fmt.num(finalCap,0),m.total],["夏普比率",fmt.num(m.sharpe,2),m.sharpe],
@@ -416,9 +471,9 @@ function renderBtResults(el, r, title, opts){
     ["年化 Alpha",m.alpha!=null?pc(m.alpha):"—","—"],
     ["與基準相關性",m.corr!=null?fmt.num(m.corr,2):"—","1.00"],
     ["曝險比例",pc(r.exposure,0),"100%"],
-    ["交易次數",r.tradeNote||r.trades.length||"—","—"],
-    ["交易勝率",r.trades.length?pc(r.winRate,0):"—","—"],
-    ["平均獲利 / 平均虧損",r.trades.length?pc(r.avgWin)+" / "+pc(r.avgLoss):"—","—"],
+    ["已平倉次數",r.tradeNote??r.closedCount??"—","—"],
+    ["交易勝率",r.closedCount?pc(r.winRate,0):"—","—"],
+    ["平均獲利 / 平均虧損",r.closedCount?pc(r.avgWin)+" / "+pc(r.avgLoss):"—","—"],
     ["盈虧比 Profit Factor（各筆報酬加總比）",r.profitFactor!=null?fmt.num(r.profitFactor,2):"—","—"],
   ];
   el.innerHTML=`
@@ -454,13 +509,12 @@ function renderBtResults(el, r, title, opts){
     <div class="tblWrap"><table class="sortable"><thead><tr><th>進場</th><th>方向</th><th>出場</th><th>報酬</th></tr></thead>
     <tbody>${[...r.trades].reverse().slice(0,40).map(t=>`<tr><td>${t.entry}</td>
       <td class="name">${t.dir}</td><td>${t.exit}</td><td>${FD.pill(t.ret*100)}</td></tr>`).join("")}</tbody></table></div></div>`:""}
-  <p class="sub" style="margin-top:12px">回測限制：無風險利率 = 0；Profit Factor 為各筆交易報酬加總之比（非金額加權）；月/年首尾為不完整期間；參數掃描為樣本內結果。未計稅費與滑價（成本欄可自行調高模擬）、未計股息再投資稅、期貨連續合約換月跳空未調整、過去績效不代表未來。</p>`;
+  <p class="sub" style="margin-top:12px">回測限制：無風險利率 = 0；Profit Factor 為各筆交易報酬加總之比（非金額加權）；月/年首尾為不完整期間；參數掃描為樣本內結果。未計稅費與滑價（成本欄可自行調高模擬）、未計股息再投資稅、未計借券與融資成本，空單每日開盤調整曝險、過去績效不代表未來。</p>`;
   FD.makeSortable(el);
   const up=getComputedStyle(document.body).getPropertyValue("--up").trim();
   const dn=getComputedStyle(document.body).getPropertyValue("--down").trim();
-  const eqData=r.dates.map((d,i)=>[d,+(r.capital*m.equity[i+1]).toFixed(0)]);
-  const benchEq=[1]; r.bench.forEach(x=>benchEq.push(benchEq.at(-1)*(1+x)));
-  const benchData=r.dates.map((d,i)=>[d,+(r.capital*benchEq[i+1]).toFixed(0)]);
+  const eqData=r.dates.map((d,i)=>[d,btPositive(r.capital*m.equity[i+1])]);
+  const benchData=r.dates.map((d,i)=>[d,btPositive(r.capital*bm.equity[i+1])]);
   FD.echart($("#btEquity"),{legend:{textStyle:{color:"#767a7e"},top:0},
     xAxis:{type:"time",...FD.AXIS},
     yAxis:{type:"log",...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,formatter:v=>fmt.vol(v)}},
@@ -479,12 +533,12 @@ function renderBtResults(el, r, title, opts){
       areaStyle:{color:"rgba(246,70,93,.18)"}}]});
   /* rolling */
   const rollSharpe=[],rollVol=[], ppy=r.ppy||252;
-  for(let i=ppy;i<r.rets.length;i++){
+  for(let i=ppy;i<=r.rets.length;i++){
     const win=r.rets.slice(i-ppy,i);
     const mean=win.reduce((a,b)=>a+b,0)/ppy;
     const sd=Math.sqrt(win.reduce((a,b)=>a+(b-mean)**2,0)/(ppy-1));
-    rollSharpe.push([r.dates[i],+(sd?mean/sd*Math.sqrt(ppy):0).toFixed(2)]);
-    rollVol.push([r.dates[i],+(sd*Math.sqrt(ppy)*100).toFixed(1)]);
+    rollSharpe.push([r.dates[i-1],+(sd?mean/sd*Math.sqrt(ppy):0).toFixed(2)]);
+    rollVol.push([r.dates[i-1],+(sd*Math.sqrt(ppy)*100).toFixed(1)]);
   }
   FD.echart($("#btRoll"),{legend:{textStyle:{color:"#767a7e"},top:0},
     xAxis:{type:"time",...FD.AXIS},
@@ -541,6 +595,7 @@ function renderBtResults(el, r, title, opts){
   const sweepBtn=$("#btSweepBtn");
   if(sweepBtn) sweepBtn.onclick=async()=>{
     sweepBtn.disabled=true; $("#btSweepStatus").textContent="掃描中…";
+    try{
     const s=await btLoadSeries(r.sweepSym);
     const fasts=[5,10,15,20,30,40,50], slows=[30,60,90,120,180,240,300];
     const data=[];
@@ -559,6 +614,7 @@ function renderBtResults(el, r, title, opts){
       series:[{type:"heatmap",data,label:{show:true,fontSize:11,color:"#111214"},
         itemStyle:{borderColor:"#f6f6f6",borderWidth:2,borderRadius:4}}]});
     $("#btSweepStatus").textContent="掃描完成（同期間、同成本）";
-    sweepBtn.disabled=false;
+    }catch(e){ $("#btSweepStatus").textContent="掃描失敗："+e.message; }
+    finally{ sweepBtn.disabled=false; }
   };
 }

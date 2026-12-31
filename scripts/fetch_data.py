@@ -11,7 +11,8 @@ Sources (all verified 2026-12-18, no API key):
 Browser-side live sources (Binance, CoinGecko, DefiLlama, ...) are fetched
 by the page itself; this script only handles no-CORS sources.
 """
-import argparse, csv, gzip, io, json, re, sys, time, urllib.request, urllib.parse
+import argparse, csv, gzip, io, json, re, sys, time, math, urllib.request, urllib.parse
+from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
@@ -161,7 +162,7 @@ FRED = [
     ("CPIAUCSL","CPI 消費者物價指數","指數"),("CPILFESL","核心 CPI","指數"),("PCEPI","PCE 物價指數","指數"),
     ("UNRATE","失業率","%"),("PAYEMS","非農就業人口","千人"),("FEDFUNDS","聯邦基金利率(月)","%"),
     ("DFF","聯邦基金利率(日)","%"),("SOFR","SOFR","%"),("M2SL","M2 貨幣供給","十億美元"),
-    ("GDP","名目 GDP","十億美元"),("GDPC1","實質 GDP","十億美元"),("INDPRO","工業生產指數","指數"),
+    ("GDP","名目 GDP","十億美元，季調年率"),("GDPC1","實質 GDP","十億2017年美元，季調年率"),("INDPRO","工業生產指數","指數"),
     ("RSAFS","零售銷售","百萬美元"),("ICSA","初領失業金人數","人"),("UMCSENT","密大消費者信心","指數"),
     ("HOUST","房屋開工","千戶"),("MORTGAGE30US","30年房貸利率","%"),("WALCL","Fed 資產負債表","百萬美元"),
     ("RRPONTSYD","隔夜逆回購","十億美元"),("NFCI","芝加哥金融情勢指數","指數"),
@@ -169,8 +170,8 @@ FRED = [
     ("DTWEXBGS","美元廣義指數","指數"),("DEXTAUS","美元/台幣(FRED)","TWD"),
     ("DCOILWTICO","WTI 原油現貨","USD"),("DGS1","1年公債殖利率","%"),("DGS7","7年公債殖利率","%"),
     ("DGS20","20年公債殖利率","%"),("BAMLC0A4CBBB","BBB 公司債利差","%"),
-    ("PSAVERT","個人儲蓄率","%"),("DSPIC96","實質可支配所得","十億美元"),
-    ("TCU","產能利用率","%"),("CPALTT01USM657N","CPI 年增率(OECD)","%"),
+    ("PSAVERT","個人儲蓄率","%"),("DSPIC96","實質可支配所得","十億2017年美元，季調年率"),
+    ("TCU","產能利用率","%"),("CPALTT01USM657N","CPI 月增率(OECD，未季調；停更)","%"),
 ]
 CBOE = ["VIX","VIX9D","VIX3M","VVIX","SKEW","OVX","GVZ","VXN","SPX"]
 
@@ -181,7 +182,11 @@ def get(url, timeout=30, headers=None):
         return r.read()
 
 def get_json(url, timeout=30):
-    return json.loads(get(url, timeout))
+    try:
+        return json.loads(get(url, timeout))
+    except Exception:
+        # Use the OS curl TLS trust store if urllib cannot connect.
+        return json.loads(get_curl(url, timeout))
 
 def get_curl(url, timeout=40):
     import subprocess
@@ -232,50 +237,114 @@ def yahoo_chart(sym, years=12):
                 last = e; time.sleep(0.6 + i)
     raise last
 
+
+def session_date(ts, meta):
+    if ts is None:
+        return None
+    try:
+        zone = ZoneInfo(meta.get("exchangeTimezoneName", "UTC"))
+    except Exception:
+        zone = timezone(timedelta(seconds=meta.get("gmtoffset", 0)))
+    return datetime.fromtimestamp(ts, zone).date().isoformat()
+
+def valid_bar(o, h, l, c):
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in (o,h,l,c)):
+        return False
+    # Negative settlement is possible for futures; a zero OHLC placeholder is not.
+    eps = max(abs(o),abs(h),abs(l),abs(c),1)*1e-7
+    return not (o == h == l == 0) and h + eps >= max(o,c,l) and l - eps <= min(o,c,h)
+
+def quote_from_bars(meta, pairs, old=None):
+    """Compare exchange-session dates, never price proximity."""
+    old = old or {}
+    ts = meta.get("regularMarketTime")
+    day = session_date(ts, meta)
+    price = meta.get("regularMarketPrice")
+    if price is None or day is None:
+        raise ValueError("quote price/session unavailable")
+    by_day = {d:c for d,c in pairs if d and c is not None}
+    prior = sorted({d for d,c in pairs if d and d<day})
+    prior_day=prior[-1] if prior else None
+    prev = by_day.get(prior_day)
+    # A fresh prior-session quote can bridge a missing spark bar, but only
+    # if it is independently known to be an official final close.
+    if old.get("session") == "closed" and old.get("lastDate") and old["lastDate"] < day:
+        if not prior or old["lastDate"] > max(prior):
+            prev = old.get("price");prior_day=old.get("lastDate")
+    regular = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    end = regular.get("end")
+    closed = bool(end and session_date(end,meta)==day and NOW.timestamp()>=end and ts>=end-300)
+    out = dict(price=r4(price),prev=r4(prev),prevDate=prior_day,time=ts,lastDate=day,
+        session="closed" if closed else "snapshot",source="Yahoo Finance",
+        dayHigh=r4(meta.get("regularMarketDayHigh")),dayLow=r4(meta.get("regularMarketDayLow")),
+        vol=meta.get("regularMarketVolume"),hi52=r4(meta.get("fiftyTwoWeekHigh")),
+        lo52=r4(meta.get("fiftyTwoWeekLow")),spark=[r4(by_day[d]) for d in sorted(by_day) if d<=day][-30:],
+        chg=None,chgPct=None)
+    if prev is not None:
+        out["chg"]=r4(price-prev)
+        if prev>0: out["chgPct"]=r4((price/prev-1)*100)
+    return out
+
+def prefer_quote(old, new):
+    old=old or {}
+    if new.get("session")=="historical" and (new.get("lastDate") or "")>(old.get("lastDate") or ""):
+        return new
+    if old and (old.get("time") or 0) > (new.get("time") or 0):
+        return old
+    if old and old.get("source")=="TWSE official close" and old.get("lastDate")==new.get("lastDate"):
+        return old
+    return new
+
 def parse_chart(payload):
     res = payload["chart"]["result"][0]
     meta, ts = res["meta"], res.get("timestamp") or []
     q = res["indicators"]["quote"][0]
     adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
-    off = meta.get("gmtoffset", 0)
-    dates, o, h, l, c, v, a = [], [], [], [], [], [], []
-    last_adj = None
-    for i, t in enumerate(ts):
+    records, pairs = {}, []
+    rejected, incomplete = 0, 0
+    current = session_date(NOW.timestamp(), meta)
+    regular = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    end = regular.get("end")
+    for i,t in enumerate(ts):
+        day = session_date(t,meta)
         close = q["close"][i]
-        if close is None:
+        pairs.append((day,close))
+        # Current session must be complete; conservative for uncertain
+        # exchange sessions (FX/futures still trading past a calendar date).
+        if day>=current and not (end and session_date(end,meta)==day and NOW.timestamp()>=end and (meta.get("regularMarketTime") or 0)>=end-300):
+            incomplete += 1
             continue
-        date = datetime.fromtimestamp(t + off, timezone.utc).strftime("%Y-%m-%d")
-        # Missing adjclose: forward-fill the previous adjusted value
-        # (never substitute the unadjusted close); leading gaps stay None
-        # and the frontend/backtest trims them.
-        if adj and adj[i] is not None:
-            last_adj = r4(adj[i])
-        row = (r4(q["open"][i]), r4(q["high"][i]), r4(q["low"][i]),
-               r4(close), q["volume"][i], last_adj)
-        if dates and dates[-1] == date:
-            # duplicate date: keep the last bar
-            o[-1], h[-1], l[-1], c[-1], v[-1], a[-1] = row
-        else:
-            dates.append(date)
-            o.append(row[0]); h.append(row[1]); l.append(row[2])
-            c.append(row[3]); v.append(row[4]); a.append(row[5])
-    quote = dict(
-        price=r4(meta.get("regularMarketPrice") or (c[-1] if c else None)),
-        prev=r4(c[-2] if len(c) > 1 else None),
-        dayHigh=r4(meta.get("regularMarketDayHigh")), dayLow=r4(meta.get("regularMarketDayLow")),
-        vol=meta.get("regularMarketVolume"), hi52=r4(meta.get("fiftyTwoWeekHigh")),
-        lo52=r4(meta.get("fiftyTwoWeekLow")), time=meta.get("regularMarketTime"),
-        lastDate=dates[-1] if dates else None, spark=c[-30:],
-    )
-    if quote["price"] is not None and quote["prev"]:
-        quote["chg"] = r4(quote["price"] - quote["prev"])
-        quote["chgPct"] = r4((quote["price"] / quote["prev"] - 1) * 100)
-    hist = dict(dates=dates, o=o, h=h, l=l, c=c, adj=a, v=v)
-    return quote, hist
+        o,h,l = (q[k][i] for k in ("open","high","low"))
+        a = adj[i] if adj and i<len(adj) else None
+        if not valid_bar(o,h,l,close) or a is None or not math.isfinite(a):
+            rejected += 1
+            continue
+        if day in records: rejected += 1
+        records[day]=(r4(o),r4(h),r4(l),r4(close),q["volume"][i],r4(a))
+    dates=sorted(records)
+    hist=dict(dates=dates, quality=dict(rejected=rejected,incomplete=incomplete,complete_through=dates[-1] if dates else None))
+    for i,k in enumerate(("o","h","l","c","v","adj")):
+        hist[k]=[records[d][i] for d in dates]
+    try:
+        quote=quote_from_bars(meta,pairs)
+    except ValueError:
+        if not dates: raise
+        quote=dict(price=hist["c"][-1],prev=None,chg=None,chgPct=None,time=None,lastDate=dates[-1],session="historical",source="Yahoo Finance historical last",spark=hist["c"][-30:])
+    return quote,hist
 
+def historical_fallback(row):
+    try:
+        data=json.loads(gzip.decompress((DATA/"history"/f"{row['slug']}.json.gz").read_bytes()))
+        day=data["dates"][-1]
+        price=data["c"][-1]
+        if price is None: return None
+        return dict(price=price,prev=None,chg=None,chgPct=None,time=None,lastDate=day,
+                    session="historical",source="Yahoo Finance historical last",spark=data["c"][-30:])
+    except Exception:
+        return None
 def fetch_history():
     (DATA / "history").mkdir(parents=True, exist_ok=True)
-    quotes, ok, fail = {}, 0, []
+    quotes, ok, fail = load_previous("quotes.json").get("quotes", {}), 0, []
     def job(row):
         try:
             quote, hist = parse_chart(yahoo_chart(row["sym"]))
@@ -292,9 +361,12 @@ def fetch_history():
     with ThreadPoolExecutor(max_workers=4) as ex:
         for sym, quote, err in ex.map(job, U):
             if quote:
-                quotes[sym] = quote; ok += 1
+                quotes[sym] = prefer_quote(quotes.get(sym), quote); ok += 1
             else:
                 fail.append((sym, err))
+                if sym not in quotes:
+                    fallback=historical_fallback(next(r for r in U if r["sym"]==sym))
+                    if fallback: quotes[sym]=fallback
     print(f"history ok={ok} fail={len(fail)} {fail[:8]}")
     if ok < len(U) * 0.5:
         print("ERROR: Yahoo history mostly failed; keeping previous quotes.json")
@@ -331,31 +403,12 @@ def fetch_quotes():
         for item in (payload.get("spark", {}).get("result") or []):
             try:
                 resp = item["response"][0]; meta = resp["meta"]
-                closes = [x for x in resp["indicators"]["quote"][0]["close"] if x is not None]
-                price = meta.get("regularMarketPrice") or (closes[-1] if closes else None)
-                # chartPreviousClose is the close BEFORE the spark window,
-                # not yesterday; derive prev from the daily closes instead.
-                if len(closes) > 1 and price and abs(closes[-1] / price - 1) < 0.02:
-                    prev = closes[-2]  # last bar is today -> prev is yesterday
-                elif closes:
-                    prev = closes[-1]  # market closed, last bar is prev close
-                else:
-                    prev = meta.get("chartPreviousClose")
-                cur = quotes.get(item["symbol"], {})
-                cur.update(price=r4(price), prev=r4(prev), time=meta.get("regularMarketTime"),
-                           spark=[r4(x) for x in closes[-30:]])
-                if price is not None:
-                    # keep day range consistent with the refreshed price
-                    highs = [x for x in (cur.get("dayHigh"),
-                                         meta.get("regularMarketDayHigh"), price) if x]
-                    lows = [x for x in (cur.get("dayLow"),
-                                        meta.get("regularMarketDayLow"), price) if x]
-                    cur["dayHigh"] = r4(max(highs)); cur["dayLow"] = r4(min(lows))
-                    updated.add(item["symbol"])
-                if price and prev:
-                    cur["chg"] = r4(price - prev)
-                    cur["chgPct"] = r4((price / prev - 1) * 100)
-                quotes[item["symbol"]] = cur
+                vals = resp["indicators"]["quote"][0]["close"]
+                pairs = [(session_date(t,meta),v) for t,v in zip(resp.get("timestamp") or [], vals)]
+                sym=item["symbol"]
+                candidate=quote_from_bars(meta,pairs,quotes.get(sym))
+                quotes[sym]=prefer_quote(quotes.get(sym),candidate)
+                updated.add(sym)
             except Exception:
                 continue
         time.sleep(0.4)
@@ -364,6 +417,10 @@ def fetch_quotes():
         print(f"ERROR: spark quotes mostly failed ({fresh} updated); "
               "keeping previous file and its timestamp")
         return
+    for row in U:
+        if row["sym"] not in quotes:
+            fallback=historical_fallback(row)
+            if fallback: quotes[row["sym"]]=fallback
     save_json("quotes.json", dict(updated_at=stamp(), source="Yahoo Finance spark",
                                   quotes=quotes))
     print(f"quotes refreshed: {fresh} updated, {len(quotes)} total")
@@ -450,7 +507,7 @@ def fetch_fred():
         return
     retained = [s for s in missing if s in previous]
     for sid in retained:
-        series[sid] = previous[sid]
+        series[sid] = {**previous[sid], "name":meta[sid][0], "unit":meta[sid][1]}
     if retained:
         print("fred retained from previous:", retained)
     save_json("fred.json", dict(updated_at=stamp(), source="FRED (Federal Reserve Bank of St. Louis)",
@@ -534,35 +591,214 @@ def roc_date(s):
         return f"{int(s[:3]) + 1911}-{s[3:5]}-{s[5:]}"
     return s
 
-def fetch_twse():
-    out = dict(updated_at=stamp(), source="TWSE OpenAPI", date=None, rows=[])
+
+def twse_num(x):
     try:
-        day = get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", 60)
-        val = {}
+        return float(str(x).replace(",",""))
+    except (TypeError,ValueError):
+        return None
+
+def signed_twse(sign, value):
+    amount=twse_num(value)
+    token=re.sub(r"<[^>]*>","",str(sign)).strip()
+    if amount is None: return None
+    if token=="-": return -abs(amount)
+    if token=="+" or amount==0: return abs(amount)
+    return None  # ex-rights or unknown sign; do not fabricate change
+
+def official_twse_report(payload):
+    if payload.get("stat")!="OK": return None
+    day=datetime.strptime(payload["date"],"%Y%m%d").date().isoformat()
+    stocks=[]; index=None
+    for table in payload.get("tables",[]):
+        fields=table.get("fields") or []
+        if "證券代號" in fields and "收盤價" in fields:
+            for values in table.get("data",[]):
+                r=dict(zip(fields,values))
+                close=twse_num(r.get("收盤價"))
+                if close is None: continue
+                stocks.append(dict(code=r["證券代號"],name=r["證券名稱"],close=close,
+                    chg=signed_twse(r.get("漲跌(+/-)"),r.get("漲跌價差")),
+                    open=twse_num(r.get("開盤價")),high=twse_num(r.get("最高價")),
+                    low=twse_num(r.get("最低價")),vol=twse_num(r.get("成交股數")),
+                    amount=twse_num(r.get("成交金額")),pe=twse_num(r.get("本益比")),peDate=day))
+        if "指數" in fields and "收盤指數" in fields:
+            for values in table.get("data",[]):
+                r=dict(zip(fields,values))
+                if r["指數"]=="發行量加權股價指數":
+                    index=dict(close=twse_num(r["收盤指數"]),
+                        chg=signed_twse(r.get("漲跌(+/-)"),r.get("漲跌點數")))
+    return (day,stocks,index) if stocks else None
+
+def overlay_twse_quotes(day,rows,index):
+    quotes=load_previous("quotes.json").get("quotes",{})
+    close_ts=int(datetime.fromisoformat(day+"T13:30:00+08:00").timestamp())
+    bysym={r["code"]+".TW":r for r in rows}
+    if index: bysym["^TWII"]=index
+    touched=0
+    for row in U:
+        sym=row["sym"]
+        r=bysym.get(sym)
+        if not r or r.get("close") is None: continue
+        old=quotes.get(sym,{})
+        if (old.get("lastDate") or "")>day: continue
+        price=r["close"]; chg=r.get("chg")
+        prev=price-chg if chg is not None else None
+        # Yahoo 52-week statistics have their own provider/session time.
+        same=old.get("lastDate")==day
+        q=dict(price=price,prev=prev,chg=chg,
+            chgPct=r4(chg/prev*100) if chg is not None and prev and prev>0 else None,
+            time=close_ts,lastDate=day,session="closed",source="TWSE official close",
+            dayHigh=r.get("high"),dayLow=r.get("low"),vol=r.get("vol"),
+            hi52=old.get("hi52") if same else None,lo52=old.get("lo52") if same else None,
+            spark=old.get("spark") or [])
+        # Replace rather than append if the latest spark already refers to this session.
+        if q["spark"] and same: q["spark"]=q["spark"][:-1]+[price]
+        elif q["spark"]: q["spark"]=(q["spark"]+[price])[-30:]
+        quotes[sym]=q; touched+=1
+    if touched:
+        save_json("quotes.json",dict(updated_at=stamp(),source="Yahoo Finance + TWSE official close",quotes=quotes))
+    return touched
+
+
+def reconcile_twse_history(reports):
+    """Use final exchange OHLC/volume; never guess an adjusted value.
+    A missing day is filled only if both adjacent adjustment factors and
+    official reference closes support an unchanged adjustment basis.
+    """
+    by_date={d:{r["code"]+".TW":r for r in rows} for d,rows,_ in reports}
+    days=sorted(by_date)
+    corrections=0; fills=0
+    for row in U:
+        sym=row["sym"]
+        if not sym.endswith(".TW"): continue
+        path=DATA/"history"/f"{row['slug']}.json.gz"
         try:
-            for r in get_json("https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", 60):
-                val[r.get("Code")] = r
+            h=json.loads(gzip.decompress(path.read_bytes()))
+            fields=("o","h","l","c","v","adj")
+            bars={d:[h[k][i] for k in fields] for i,d in enumerate(h["dates"])}
+            used=set(h.get("quality",{}).get("official_dates",[]))
+            changed=False
+            for d in days:
+                r=by_date[d].get(sym)
+                if not r or not valid_bar(r.get("open"),r.get("high"),r.get("low"),r.get("close")):
+                    continue
+                close=r["close"]
+                cur=bars.get(d)
+                if cur and cur[3]>0 and cur[5] is not None and cur[5]>0:
+                    factor=cur[5]/cur[3]
+                elif not cur:
+                    p=[x for x in bars if x<d]; n=[x for x in bars if x>d]
+                    if not p or not n: continue
+                    pd,nd=max(p),min(n)
+                    before,after=bars[pd],bars[nd]
+                    next_report=by_date.get(nd,{}).get(sym)
+                    if (datetime.fromisoformat(d)-datetime.fromisoformat(pd)).days>7: continue
+                    if not next_report or r.get("chg") is None or next_report.get("chg") is None: continue
+                    if not all(x is not None and x>0 for x in (before[3],before[5],after[3],after[5])): continue
+                    f0,f1=before[5]/before[3],after[5]/after[3]
+                    if not math.isclose(f0,f1,rel_tol=1e-5): continue
+                    if abs(close-r["chg"]-before[3])>0.011: continue
+                    if abs(next_report["close"]-next_report["chg"]-close)>0.011: continue
+                    factor=f0; fills+=1
+                else: continue
+                new=[r["open"],r["high"],r["low"],close,r.get("vol"),r4(close*factor)]
+                if new!=cur:
+                    bars[d]=new;changed=True;corrections+=1
+                used.add(d)
+            if changed or set(h.get("quality",{}).get("official_dates",[]))!=used:
+                h["dates"]=sorted(bars)
+                for i,k in enumerate(fields): h[k]=[bars[d][i] for d in h["dates"]]
+                quality=h.setdefault("quality",{})
+                quality.setdefault("rejected",0);quality.setdefault("incomplete",0)
+                quality["official_dates"]=sorted(used)
+                quality["complete_through"]=h["dates"][-1]
+                # Preserve source ingestion timestamp; record reconciliation separately.
+                quality["twse_reconciled_at"]=stamp()
+                path.write_bytes(gzip.compress(json.dumps(h,separators=(",",":"),ensure_ascii=False).encode(),mtime=0))
         except Exception as e:
-            print("twse valuation fail", e)
-        rows = []
-        for r in day:
-            def num(x):
-                try: return float(str(x).replace(",", ""))
-                except Exception: return None
-            v = val.get(r.get("Code"), {})
-            rows.append(dict(code=r.get("Code"), name=r.get("Name"), close=num(r.get("ClosingPrice")),
-                             chg=num(r.get("Change")), open=num(r.get("OpeningPrice")),
-                             high=num(r.get("HighestPrice")), low=num(r.get("LowestPrice")),
-                             vol=num(r.get("TradeVolume")), amount=num(r.get("TradeValue")),
-                             pe=num(v.get("PEratio")), pb=num(v.get("PBratio")),
-                             yld=num(v.get("DividendYield"))))
-            out["date"] = roc_date(r.get("Date", ""))
-        out["rows"] = [r for r in rows if r["close"] is not None]
+            print("TWSE history reconcile failed",sym,str(e)[:100])
+    doc=load_previous("quotes.json")
+    quote_map=doc.get("quotes",{})
+    for row in U:
+        q=quote_map.get(row["sym"],{})
+        if q.get("source")!="TWSE official close": continue
+        try:
+            h=json.loads(gzip.decompress((DATA/"history"/f"{row['slug']}.json.gz").read_bytes()))
+            if q.get("lastDate")==h["dates"][-1]:
+                q["spark"]=h["c"][-30:];q["sparkDates"]=h["dates"][-30:]
+        except Exception: pass
+    if quote_map: save_json("quotes.json",doc)
+    print("TWSE history corrected",corrections,"verified missing-day fills",fills)
+
+def recent_twse_reports(today_report):
+    reports=[today_report] if today_report else []
+    # Request at most five prior dates; stop after two additional sessions.
+    d=NOW.astimezone(ZoneInfo("Asia/Taipei")).date()
+    for i in range(1,6):
+        if len(reports)>=3: break
+        day=d-timedelta(days=i)
+        if day.weekday()>=5: continue
+        try:
+            r=official_twse_report(get_json("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date="+day.strftime("%Y%m%d")+"&type=ALLBUT0999&response=json",30))
+            if r and r[0]==day.isoformat(): reports.append(r)
+        except Exception as e:
+            print("TWSE previous report unavailable",day,str(e)[:100])
+    if reports: reconcile_twse_history(reports)
+
+def fetch_twse(reconcile=False):
+    # Date-specific official report is available earlier than STOCK_DAY_ALL.
+    now=NOW.astimezone(ZoneInfo("Asia/Taipei"))
+    day=now.strftime("%Y%m%d")
+    try:
+        parsed=official_twse_report(get_json("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date="+day+"&type=ALLBUT0999&response=json",60))
+        if parsed:
+            date,rows,index=parsed
+            if date!=now.date().isoformat():
+                raise ValueError("TWSE response date mismatch")
+            try:
+                vals=get_json("https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",60)
+                val={r.get("Code"):r for r in vals if roc_date(r.get("Date","")) and roc_date(r.get("Date",""))<=date}
+            except Exception:
+                val={}
+            for r in rows:
+                v=val.get(r["code"],{})
+                vd=roc_date(v.get("Date","")) or None
+                if r.get("pe") is None and v:
+                    r.update(pe=twse_num(v.get("PEratio")),peDate=vd)
+                r.update(pb=twse_num(v.get("PBratio")),yld=twse_num(v.get("DividendYield")),valuationDate=vd)
+            save_json("twse.json",dict(updated_at=stamp(),source="TWSE MI_INDEX",date=date,rows=rows))
+            print("TWSE final rows",len(rows),"quotes",overlay_twse_quotes(date,rows,index))
+            if reconcile: recent_twse_reports(parsed)
+            return
     except Exception as e:
-        print("twse fail", e)
-    if out["rows"]:
-        save_json("twse.json", out)
-    print(f"twse rows: {len(out['rows'])} date={out['date']}")
+        print("TWSE date-specific report unavailable:",e)
+    if reconcile: recent_twse_reports(None)
+    # Previous official session remains useful during weekends/holidays.
+    previous=load_previous("twse.json")
+    try:
+        data=get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",60)
+        date=max(roc_date(r.get("Date","")) for r in data)
+        if previous.get("date") and date<=previous["date"]:
+            return
+        vals=get_json("https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",60)
+        val={r.get("Code"):r for r in vals if roc_date(r.get("Date",""))==date}
+        rows=[]
+        for r in data:
+            if roc_date(r.get("Date",""))!=date: continue
+            v=val.get(r.get("Code"),{})
+            close=twse_num(r.get("ClosingPrice"))
+            if close is None: continue
+            rows.append(dict(code=r.get("Code"),name=r.get("Name"),close=close,
+                chg=twse_num(r.get("Change")),open=twse_num(r.get("OpeningPrice")),
+                high=twse_num(r.get("HighestPrice")),low=twse_num(r.get("LowestPrice")),
+                vol=twse_num(r.get("TradeVolume")),amount=twse_num(r.get("TradeValue")),
+                pe=twse_num(v.get("PEratio")),pb=twse_num(v.get("PBratio")),yld=twse_num(v.get("DividendYield"))))
+        if rows:
+            save_json("twse.json",dict(updated_at=stamp(),source="TWSE OpenAPI",date=date,rows=rows))
+            overlay_twse_quotes(date,rows,None)
+    except Exception as e:
+        print("TWSE fallback unavailable:",e)
 
 def fetch_news():
     feeds = [("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
@@ -600,8 +836,8 @@ def main():
         fetch_quotes()
     if args.mode in ("all", "macro"):
         fetch_fred(); fetch_cboe(); fetch_curve()
-    if args.mode in ("all", "twse"):
-        fetch_twse()
+    if args.mode in ("all", "twse", "quotes", "history"):
+        fetch_twse(reconcile=args.mode in ("all","history","twse"))
     if args.mode in ("all", "news"):
         fetch_news()
     prev_meta = load_previous("meta.json")

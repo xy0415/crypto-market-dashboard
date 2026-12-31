@@ -2,7 +2,7 @@
 "use strict";
 const FD = window.FD = {
   universe: [], bySym: {}, quotes: {}, quotesAt: null,
-  cache: new Map(), charts: [], pages: {}, timers: [],
+  cache: new Map(), charts: [], pages: {}, timers: [], routeVersion:0,
 };
 const $ = (s, el=document) => el.querySelector(s) || document.createElement("div"); /* dummy fallback: async writes after page switch must not crash */
 const $$ = (s, el=document) => [...el.querySelectorAll(s)];
@@ -20,7 +20,7 @@ const safeNewsUrl = value => {
 const fmt = FD.fmt = {
   num(x, d=2){ if(x==null||!isFinite(x)) return "—";
     const a=Math.abs(x);
-    if(a>=10000) return x.toLocaleString("en-US",{maximumFractionDigits:0});
+    if(a>=10000) return x.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
     if(a>=100) return x.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
     if(a>=1) return x.toFixed(d);
     if(a>=0.01) return x.toFixed(4);
@@ -49,6 +49,49 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("sh
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),3200); }
 FD.toast = toast;
 
+
+function snapshotWarning(ts,now=Date.now()){return !ts||now-Date.parse(ts)>90*60000?" · 更新延遲":"";}
+function quoteStatus(q,row,now=Date.now()){
+  if(q?.session==="historical"&&q.price!=null)return (q.lastDate||"日期不明")+" 歷史末值（非即時報價）";
+  if(!q||!q.time||q.price==null) return "報價缺失";
+  const age=now-q.time*1000;
+  const twDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+  const t=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(now);
+  const waiting=row?.cat==="tw"&&t>="13:30"&&q.session!=="closed"&&q.lastDate===twDate;
+  const status=q.session==="closed"?(age>72*3600000?"舊收盤":"收盤"):waiting?"收盤待更新":age>90*60000?"舊快照":"行情快照";
+  return fmt.date(q.time*1000)+" "+status+(q.source==="TWSE official close"?" · TWSE":"");
+}
+function fxReturn(p,inverse){if(p==null||!Number.isFinite(p)||p<=-100)return null;return inverse?(1/(1+p/100)-1)*100:p;}
+function yearOverYear(dates,values){
+  const m=new Map(dates.map((d,i)=>[d.slice(0,7),values[i]])),out={dates:[],values:[]};
+  dates.forEach((d,i)=>{const p=m.get(String(+d.slice(0,4)-1)+d.slice(4,7)),v=values[i];if(Number.isFinite(v)&&Number.isFinite(p)&&p!==0){out.dates.push(d);out.values.push(+((v/p-1)*100).toFixed(2));}});
+  return out;
+}
+function cleanHistory(data,row,now=Date.now()){
+  const fields=["dates","o","h","l","c","adj","v"];
+  if(!fields.every(k=>Array.isArray(data[k])&&data[k].length===data.dates.length))throw Error("歷史資料欄位長度不一致");
+  const out={...data,...Object.fromEntries(fields.map(k=>[k,[]]))};
+  const quality={rejected:0,incomplete:0,...data.quality};
+  const zone=row?.cat==="tw"?"Asia/Taipei":row?.cat==="us"||row?.cat==="bonds"?"America/New_York":"UTC";
+  const day=ts=>new Intl.DateTimeFormat("sv-SE",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).format(ts);
+  const legacyCut=day(Number.isFinite(Date.parse(data.updated_at))?Date.parse(data.updated_at):now);
+  const last=new Map();
+  for(let i=0;i<data.dates.length;i++){
+    const d=data.dates[i],o=data.o[i],h=data.h[i],l=data.l[i],c=data.c[i],a=data.adj[i];
+    if(!data.quality?.complete_through&&d>=legacyCut){quality.incomplete++;continue;}
+    if(data.quality?.complete_through&&d>data.quality.complete_through){quality.incomplete++;continue;}
+    if(![o,h,l,c,a].every(Number.isFinite)||!/^\d{4}-\d{2}-\d{2}$/.test(d)||o===0&&h===0&&l===0){quality.rejected++;continue;}
+    const eps=Math.max(Math.abs(o),Math.abs(h),Math.abs(l),Math.abs(c),1)*1e-7+0.0001;
+    if(h+eps<Math.max(o,c,l)||l-eps>Math.min(o,c,h)){quality.rejected++;continue;}
+    if(last.has(d))quality.rejected++;
+    last.set(d,i);
+  }
+  for(const d of [...last.keys()].sort()){const i=last.get(d);fields.forEach(k=>out[k].push(data[k][i]));}
+  if(out.dates.length<2)throw Error("有效已完成歷史資料不足");
+  out.quality={...quality,complete_through:out.dates.at(-1)};return out;
+}
+FD.cleanHistory=cleanHistory;FD.quoteStatus=quoteStatus;FD.fxReturn=fxReturn;FD.yearOverYear=yearOverYear;
+
 /* ---------- fetch helpers ---------- */
 async function fetchJSON(url, opts={}){
   const key = url + (opts.body||"");
@@ -74,11 +117,11 @@ async function loadHistory(sym){
   const row = FD.bySym[sym];
   if(!row) throw new Error("未知標的 "+sym);
   const key = "hist:"+sym;
-  if(FD.cache.has(key)) return FD.cache.get(key).data;
-  const r = await fetch(`data/history/${row.slug}.json.gz`);
+  const hit=FD.cache.get(key); if(hit && Date.now()-hit.at<300000) return hit.data;
+  const r = await fetch(`data/history/${row.slug}.json.gz`,{cache:"no-store"});
   if(!r.ok) throw new Error("歷史資料載入失敗 HTTP "+r.status);
   const stream = r.body.pipeThrough(new DecompressionStream("gzip"));
-  const data = await new Response(stream).json();
+  const data = cleanHistory(await new Response(stream).json(),row);
   FD.cache.set(key,{at:Date.now(),data});
   return data;
 }
@@ -149,6 +192,7 @@ const AXIS = {axisLine:{lineStyle:{color:"#d8d9da"}},axisLabel:{color:"#767a7e",
               splitLine:{lineStyle:{color:"rgba(0,0,0,.07)"}}};
 FD.AXIS = AXIS;
 function echart(el, option){
+  if(!el?.isConnected) return null;
   if(!el || !window.echarts) return null;
   const ch = echarts.init(el, null, {renderer:"canvas"});
   ch.setOption(Object.assign({backgroundColor:"transparent",
@@ -187,14 +231,14 @@ function kpiCard(sym, label){
     <div class="label"><span>${esc(name)}</span><span class="num">${esc(sym.replace(/=F$|=X$/,""))}</span></div>
     <div class="value">${q?fmt.num(q.price):"—"}<small style="font-size:12px;color:var(--muted)"> ${esc(row.ccy)}</small></div>
     <div class="delta ${cls(q?.chgPct)}">${q?fmt.pct(q.chgPct)+" ("+(q.chg>0?"+":"")+fmt.num(q.chg)+")":"資料載入中"}</div>
-    ${sparkSVG(q?.spark)}</div>`;
+    <div class="sub" style="font-size:11px">${esc(quoteStatus(q,row))}</div>${sparkSVG(q?.spark)}</div>`;
 }
 FD.kpiCard = kpiCard;
 function quoteTable(syms, opts={}){
   const rows=syms.map(s=>({row:FD.bySym[s],q:FD.quotes[s]})).filter(x=>x.row);
   const body=rows.map(({row,q})=>`<tr class="rowLink" onclick="location.hash='#/asset/${encodeURIComponent(row.sym)}'">
     <td class="name"><b>${esc(row.name)}</b> <small style="color:var(--faint)">${esc(row.sym)}</small></td>
-    <td>${q?fmt.num(q.price):"—"}</td><td>${pill(q?.chgPct)}</td>
+    <td>${q?fmt.num(q.price):"—"}<br><small style="color:var(--muted)">${esc(quoteStatus(q,row))}</small></td><td>${pill(q?.chgPct)}</td>
     <td class="${cls(q?.chg)}">${q?(q.chg>0?"+":"")+fmt.num(q.chg):"—"}</td>
     <td>${q?.hi52?fmt.num(q.hi52):"—"}</td><td>${q?.lo52?fmt.num(q.lo52):"—"}</td>
     <td>${q?.price&&q?.hi52?fmt.pct((q.price/q.hi52-1)*100,1):"—"}</td>
@@ -219,7 +263,7 @@ function heatTiles(syms){
       : `rgba(${base},${0.10+a*0.38})`;
     return `<div class="tile" style="background:${bg}" onclick="location.hash='#/asset/${encodeURIComponent(s)}'">
       <b>${esc(row.name)}</b><small>${esc(s)} · ${q?fmt.num(q.price):"—"}</small>
-      <span class="pct">${fmt.pct(p)}</span></div>`;}).join("")}</div>`;
+      <span class="pct" title="${esc(quoteStatus(q,row))}">${fmt.pct(p)}</span></div>`;}).join("")}</div>`;
 }
 FD.heatTiles = heatTiles;
 function srcLine(text, badge="snap", badgeText="快照"){
@@ -270,7 +314,7 @@ async function aiBrief(){
     const flat=stocks.length-up-down;
     lines.push(`台股+美股 ${stocks.length} 檔中上漲 ${up}、下跌 ${down}、平盤 ${flat}（上漲占比 ${(up/stocks.length*100).toFixed(0)}%），市場廣度${up/stocks.length>0.6?"偏強":up/stocks.length<0.4?"偏弱":"中性"}。`);
   }
-  lines.push(`數據時間：行情快照更新於 ${fmt.date(FD.quotesAt)}（台北）；加密數據為查詢當下值。`);
+  lines.push(`數據時間：行情檔案時間 ${fmt.date(FD.quotesAt)}（台北）；各資產報價日期可能不同，請查各標的時間；加密數據為查詢快照。`);
   return lines;
 }
 
@@ -278,6 +322,7 @@ async function aiBrief(){
 FD.pages.overview = {
   title:"總覽", sub:"跨資產精華總覽，細節請進各分類頁",
   async render(el){
+    const version=FD.routeVersion;
     el.innerHTML = `
     <div class="grid g4" id="ovKpi">
       ${["^TWII","^GSPC","^IXIC","^VIX"].map(s=>kpiCard(s)).join("")}
@@ -289,8 +334,8 @@ FD.pages.overview = {
       <div class="card aiBox"><h3>🤖 AI 市場解讀 <span class="badge">規則式生成</span></h3>
         <p class="sub">依行情快照數據自動彙整（非投資建議）· 行情更新於 ${fmt.date(FD.quotesAt)}（台北）</p>
         <div id="aiBrief" class="loading">分析中…</div></div>
-      <div class="card"><h3>加密貨幣即時 <span class="badge live">LIVE</span></h3>
-        <p class="sub">Binance 現貨串流 · 點擊進加密貨幣頁</p>
+      <div class="card"><h3>加密貨幣行情 <span class="badge snap">查詢快照</span></h3>
+        <p class="sub">Binance 現貨查詢 · 點擊進加密貨幣頁</p>
         <div id="ovCrypto" class="loading">連線 Binance…</div></div>
     </div>
 
@@ -299,20 +344,20 @@ FD.pages.overview = {
       <div class="card netCard span2"><h3>跨資產網絡 <span class="badge">快照數據</span></h3>
         <p class="sub">節點大小與顏色依漲跌，位置為示意 · 流動光點為模擬裝飾，不代表任何數據 · 移動滑鼠/手指可擾動網絡</p>
         <canvas id="ovNet"></canvas>
-        <div class="src"><span>Yahoo Finance · 更新於 ${fmt.date(FD.quotesAt)}（台北）· 節點顏色依分類，大小依漲跌幅度</span></div></div>
+        <div class="src"><span>Yahoo Finance／TWSE · 快照 ${fmt.date(FD.quotesAt)}（台北）· 節點顏色依分類，大小依漲跌幅度</span></div></div>
       <div class="card"><h3>市場廣度儀表 <span class="badge">BREADTH</span></h3>
-        <p class="sub">台股+美股上漲家數占比（上漲/下跌/平盤）</p>
+        <p class="sub">台股+美股追蹤標的各最近交易時段（非同時點）上漲/下跌/平盤</p>
         <div id="ovGauge" class="chart sm"></div>
         <div id="ovCatBars"></div></div>
     </div>
     <h2 class="sectionTitle">資產分類 <small>每個分類有獨立頁面與完整資料</small></h2>
     <div class="grid g4" id="catGrid"></div>
     <div class="grid g2" style="margin-top:14px">
-      <div class="card"><h3>跨資產漲跌排行（今日）</h3><p class="sub">全部追蹤標的依漲跌幅排序</p>
-        <div id="ovRank"></div>${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt)+"（台北）","delay","延遲/快照")}</div>
+      <div class="card"><h3>跨資產最近交易漲跌排行</h3><p class="sub">各標的最近交易時段，非同時點；依漲跌幅排序</p>
+        <div id="ovRank"></div>${srcLine("Yahoo Finance／TWSE · 快照 "+fmt.date(FD.quotesAt)+"（台北）","delay","延遲/快照")}</div>
       <div class="card"><h3>全球指數熱力圖</h3><p class="sub">顏色深淺 = 漲跌幅度</p>
         ${heatTiles(symsOf("index"))}
-        ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+        ${srcLine("Yahoo Finance／TWSE · 快照 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
     </div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><h3>殖利率曲線（美國公債）</h3><p class="sub">今日 vs 1個月前 vs 1年前</p>
@@ -345,17 +390,20 @@ FD.pages.overview = {
     $("#ovRank").innerHTML = `<b style="color:var(--up)">漲幅領先</b>${top.map(rankRow).join("")}
       <b style="color:var(--down);display:block;margin-top:10px">跌幅領先</b>${bot.map(rankRow).join("")}`;
     aiBrief().then(lines=>{
+      if(version!==FD.routeVersion)return;
       const box=$("#aiBrief"); if(box) box.outerHTML=`<ul>${lines.map(l=>`<li>${esc(l)}</li>`).join("")}</ul>`;
     });
     /* crypto mini */
     try{
       const syms=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","DOGEUSDT"];
       const data=await fetchJSON("https://data-api.binance.vision/api/v3/ticker/24hr?symbols="+encodeURIComponent(JSON.stringify(syms)),{ttl:30000});
-      const box=$("#ovCrypto");
+      if(version!==FD.routeVersion)return;
+      const box=document.getElementById("ovCrypto");
       if(box) box.innerHTML=`<div class="tblWrap"><table><thead><tr><th>幣種</th><th>價格 (USDT)</th><th>24h</th><th>24h 成交額</th></tr></thead>
         <tbody>${data.map(d=>`<tr class="rowLink" onclick="location.hash='#/crypto'"><td class="name"><b>${d.symbol.replace("USDT","")}</b></td>
-        <td>${fmt.num(+d.lastPrice)}</td><td>${pill(+d.priceChangePercent)}</td><td>${fmt.money(+d.quoteVolume)}</td></tr>`).join("")}</tbody></table></div>`;
+        <td>${fmt.num(+d.lastPrice)}</td><td>${pill(+d.priceChangePercent)}</td><td>${fmt.money(+d.quoteVolume)}</td></tr>`).join("")}</tbody></table></div>`+srcLine("Binance 24h ticker · 最新報價 "+fmt.date(Math.max(...data.map(d=>+d.closeTime))),"snap","查詢快照");
     }catch(e){ const b=$("#ovCrypto"); if(b) b.innerHTML=`<div class="err">Binance 連線失敗：${esc(e.message)}</div>`; }
+    if(version!==FD.routeVersion)return;
     drawPanorama();
     drawCurve($("#ovCurve"), $("#ovCurveSrc"));
     loadNews($("#ovNews"), 6);
@@ -405,11 +453,12 @@ function drawPanorama(){
       <span class="val ${cls(x.avg)}">${fmt.pct(x.avg)}</span></div>`).join("");
   }
   /* animated network canvas */
-  const cv=$("#ovNet"); if(!cv) return;
-  const ctx=cv.getContext("2d");
+  const cv=document.getElementById("ovNet"); if(!cv||typeof cv.getContext!=="function")return;
+  const ctx=cv.getContext("2d");if(!ctx)return;
   const DPR=Math.min(window.devicePixelRatio||1,2);
   let W=0,H=0,nodes=[],edges=[],pulses=[],ripples=[],mouse={x:-999,y:-999};
   function resize(){
+    if(!cv.isConnected){window.removeEventListener("resize",resize);return;}
     const r=cv.getBoundingClientRect(); W=r.width; H=r.height;
     cv.width=W*DPR; cv.height=H*DPR; ctx.setTransform(DPR,0,0,DPR,0,0);
     build();
@@ -555,7 +604,7 @@ FD.pages.stocks = {
       const subs=[...new Set(FD.universe.filter(r=>r.cat===cat).map(r=>r.sub))];
       body.innerHTML=`
         <div class="card"><h3>${CAT[cat].name}熱力圖</h3><p class="sub">點擊任一標的看 K 線、指標與 AI 評分</p>
-          ${heatTiles(symsOf(cat))}${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+          ${heatTiles(symsOf(cat))}${srcLine("Yahoo Finance／TWSE · 快照 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
         ${subs.map(sub=>`<h2 class="sectionTitle">${esc(sub)} <small>${symsOf(cat,sub).length} 檔</small></h2>
           <div class="card">${quoteTable(symsOf(cat,sub))}</div>`).join("")}`;
       makeSortable(body);
@@ -573,10 +622,10 @@ async function drawTwAll(body){
         <option value="amount">成交金額</option><option value="chgPct">漲跌幅</option>
         <option value="pe">本益比(低→高)</option><option value="yld">殖利率(高→低)</option>
         <option value="pb">淨值比(低→高)</option></select></label>
-      <span style="color:var(--muted);font-size:13px">資料日期 ${esc(d.date)} · 共 ${d.rows.length} 檔上市股票</span>
+      <span style="color:var(--muted);font-size:13px">資料日期 ${esc(d.date)} · 共 ${d.rows.length} 檔上市證券</span>
     </div>
     <div class="card"><div id="twTbl"></div>
-    ${srcLine("TWSE 證交所 OpenAPI（盤後）· 更新於 "+fmt.date(d.updated_at),"snap","每日快照")}</div>`;
+    ${srcLine("TWSE 證交所正式盤後資料· 更新於 "+fmt.date(d.updated_at),"snap","每日快照")}</div>`;
     const render=()=>{
       const q=$("#twQ").value.trim(), sort=$("#twSort").value;
       let rows=d.rows.map(r=>({...r,chgPct:r.close&&r.chg!=null? r.chg/(r.close-r.chg)*100:null}));
@@ -586,12 +635,12 @@ async function drawTwAll(body){
       rows.sort((a,b)=>key(a)-key(b));
       $("#twTbl").innerHTML=`<div class="tblWrap"><table><thead><tr>
         <th>代號</th><th>名稱</th><th>收盤</th><th>漲跌%</th><th>成交金額</th><th>本益比</th><th>淨值比</th><th>殖利率%</th></tr></thead>
-        <tbody>${rows.slice(0,120).map(r=>`<tr class="rowLink" onclick="location.hash='#/asset/${r.code}.TW'">
+        <tbody>${rows.slice(0,120).map(r=>`<tr ${FD.bySym[r.code+".TW"]?`class="rowLink" onclick="location.hash=\'#/asset/${esc(r.code)}.TW\'"`:`title="未收錄此標的歷史資料"`}>
           <td>${esc(r.code)}</td><td class="name">${esc(r.name)}</td><td>${fmt.num(r.close)}</td>
           <td>${pill(r.chgPct)}</td><td>${fmt.vol(r.amount)}</td>
-          <td>${r.pe>0?fmt.num(r.pe,1):"—"}</td><td>${r.pb>0?fmt.num(r.pb,2):"—"}</td>
-          <td>${r.yld!=null?fmt.num(r.yld,2):"—"}</td></tr>`).join("")}</tbody></table></div>
-        <p class="sub" style="margin-top:8px">顯示前 120 檔（共 ${rows.length} 檔符合），點擊進個股頁（Yahoo 歷史資料）。</p>`;
+          <td>${r.pe>0?fmt.num(r.pe,1):"—"}${r.pe>0&&r.peDate&&r.peDate!==d.date?`<br><small>${esc(r.peDate)}</small>`:""}</td><td>${r.pb>0?fmt.num(r.pb,2):"—"}${r.pb>0&&r.valuationDate?`<br><small>${esc(r.valuationDate)}</small>`:""}</td>
+          <td>${r.yld!=null?fmt.num(r.yld,2):"—"}${r.yld!=null&&r.valuationDate?`<br><small>${esc(r.valuationDate)}</small>`:""}</td></tr>`).join("")}</tbody></table></div>
+        <p class="sub" style="margin-top:8px">顯示前 120 檔（共 ${rows.length} 檔符合），僅已追蹤標的可點擊開啟歷史資料，其餘僅顯示證交所盤後行情。</p>`;
     };
     $("#twQ").oninput=render; $("#twSort").onchange=render; render();
   }catch(e){ body.innerHTML=`<div class="err">台股全市場資料載入失敗：${esc(e.message)}</div>`; }
@@ -617,7 +666,7 @@ FD.pages.bonds = {
     </div>
     <h2 class="sectionTitle">債券 ETF</h2>
     <div class="card">${quoteTable(symsOf("bonds","債券 ETF"))}
-      ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+      ${srcLine("Yahoo Finance／TWSE · 快照 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
     <div class="card" style="margin-top:14px"><h3>美國聯邦債務</h3><p class="sub">Treasury FiscalData 官方公布資料</p>
       <div id="debtBox" class="loading">載入中…</div></div>`;
     makeSortable(el);
@@ -668,9 +717,7 @@ async function fredChart(el, ids, srcEl, unit="", transform=null, opts={}){
   }catch(e){ if(el) el.innerHTML=`<div class="err">FRED 資料載入失敗：${esc(e.message)}</div>`; }
 }
 FD.fredChart = fredChart;
-const yoy=(dates,values)=>{ const out={dates:[],values:[]};
-  for(let i=12;i<values.length;i++){ if(values[i-12]){ out.dates.push(dates[i]);
-    out.values.push(+((values[i]/values[i-12]-1)*100).toFixed(2)); } } return out; };
+const yoy=yearOverYear;
 
 /* ---------- futures ---------- */
 FD.pages.futures = {
@@ -713,14 +760,14 @@ FD.pages.fx = {
     <div class="grid g4">${["TWD=X","JPY=X","EURUSD=X","DX-Y.NYB"].map(s=>kpiCard(s)).join("")}</div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><h3>貨幣強弱（今日）</h3><p class="sub">以美元為基準的相對強弱，右強左弱</p>
-        <div id="fxStrength"></div>${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+        <div id="fxStrength"></div>${srcLine("Yahoo Finance／TWSE · 快照 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
       <div class="card"><h3>交叉匯率矩陣</h3><p class="sub">ECB 每日參考匯率換算（Frankfurter）</p>
         <div id="fxMatrix" class="loading">載入匯率…</div></div>
     </div>
     <div class="card" style="margin-top:14px"><h3>貨幣對熱力圖</h3>${heatTiles(symsOf("fx"))}</div>
     <h2 class="sectionTitle">全部貨幣對</h2>
     <div class="card">${quoteTable(symsOf("fx"))}
-      ${srcLine("Yahoo Finance · 更新於 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
+      ${srcLine("Yahoo Finance／TWSE · 快照 "+fmt.date(FD.quotesAt),"delay","延遲/快照")}</div>
     <div class="card" style="margin-top:14px"><h3>美元/台幣長期走勢</h3><p class="sub">FRED DEXTAUS 日匯率</p>
       <div id="twdChart" class="chart sm"></div><div id="twdSrc"></div></div>`;
     makeSortable(el);
@@ -728,12 +775,12 @@ FD.pages.fx = {
     const pairs=[["台幣","TWD=X",1],["日圓","JPY=X",1],["歐元","EURUSD=X",-1],["英鎊","GBPUSD=X",-1],
       ["澳幣","AUDUSD=X",-1],["人民幣","CNY=X",1],["韓元","KRW=X",1],["加幣","USDCAD=X",1],
       ["瑞郎","USDCHF=X",1],["新幣","SGD=X",1],["泰銖","THB=X",1],["披索","MXN=X",1]];
-    const strength=pairs.map(([name,sym,inv])=>({name,v:(FD.quotes[sym]?.chgPct??0)*-inv}))
-      .sort((a,b)=>b.v-a.v);
-    const max=Math.max(...strength.map(s=>Math.abs(s.v)),0.1);
+    const strength=pairs.map(([name,sym,inv])=>({name,v:fxReturn(FD.quotes[sym]?.chgPct,inv===1),q:FD.quotes[sym],row:FD.bySym[sym]}))
+      .sort((a,b)=>(b.v??-Infinity)-(a.v??-Infinity));
+    const max=Math.max(...strength.filter(s=>s.v!=null).map(s=>Math.abs(s.v)),0.1);
     $("#fxStrength").innerHTML=strength.map(s=>`<div class="barRow"><span>${s.name}</span>
       <span class="track"><span class="fill" style="left:${s.v<0?50-Math.abs(s.v)/max*50:50}%;width:${Math.abs(s.v)/max*50}%;background:${s.v>=0?"#55555a":"#c7c7cc"}"></span></span>
-      <span class="val">${fmt.pct(s.v)}</span></div>`).join("");
+      <span class="val" title="${esc(quoteStatus(s.q,s.row))}">${fmt.pct(s.v)}</span></div>`).join("");
     try{
       const d=await fetchJSON("https://api.frankfurter.dev/v1/latest?base=USD",{ttl:3600000});
       const ccys=["USD","EUR","JPY","GBP","AUD","CNY","HKD","KRW","SGD","CHF"];
@@ -769,7 +816,7 @@ FD.pages.macro = {
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><h3>金融情勢與壓力指數</h3><p class="sub">NFCI / STLFSI4（&gt;0 代表金融情勢偏緊）</p>
         <div id="fciChart" class="chart sm"></div><div id="fciSrc"></div></div>
-      <div class="card"><h3>實質 GDP 與工業生產</h3><p class="sub">成長動能（雙軸：左 GDP 十億美元、右工業生產指數）</p>
+      <div class="card"><h3>實質 GDP 與工業生產</h3><p class="sub">成長動能（雙軸：左 GDP 十億2017年美元（季調年率）、右工業生產指數）</p>
         <div id="gdpChart" class="chart sm"></div><div id="gdpSrc"></div></div>
     </div>
     <h2 class="sectionTitle">全部總經指標 <small>最新值與前值</small></h2>
@@ -779,8 +826,9 @@ FD.pages.macro = {
     const S=id=>d.series[id];
     const lastVal=id=>S(id)?.values.at(-1), lastDate=id=>S(id)?.dates.at(-1);
     const cpi=S("CPIAUCSL");
-    const cpiYoY=cpi? (cpi.values.at(-1)/cpi.values.at(-13)-1)*100 : null;
-    const kpis=[["CPI 年增率",cpiYoY,"%","#c7c7cc",lastDate("CPIAUCSL")],
+    const cpiYear=cpi?yearOverYear(cpi.dates,cpi.values):{dates:[],values:[]};
+    const cpiYoY=cpiYear.values.at(-1)??null;
+    const kpis=[["CPI 年增率",cpiYoY,"%","#c7c7cc",cpiYear.dates.at(-1)],
       ["失業率",lastVal("UNRATE"),"%","#2c2c2e",lastDate("UNRATE")],
       ["聯邦基金利率",lastVal("DFF"),"%","#111214",lastDate("DFF")],
       ["10年公債殖利率",lastVal("DGS10"),"%","#9a9aa0",lastDate("DGS10")],
@@ -802,7 +850,7 @@ FD.pages.macro = {
     });
     fredChart($("#fciChart"),["NFCI","STLFSI4"],$("#fciSrc"),"");
     fredChart($("#gdpChart"),["GDPC1","INDPRO"],$("#gdpSrc"),"",null,{dualAxis:true});
-    const rows=Object.entries(d.series).map(([id,s])=>({id,...s,
+    const rows=Object.entries(d.series).map(([id,s])=>({id,...s,...(id==="CPALTT01USM657N"?{name:"CPI 月增率(OECD，未季調；停更)"}:{}),...(id==="GDPC1"||id==="DSPIC96"?{unit:"十億2017年美元，季調年率"}:{}),...(id==="GDP"?{unit:"十億美元，季調年率"}:{}),
       last:s.values.at(-1), prev:s.values.at(-2), date:s.dates.at(-1)}))
       .sort((a,b)=>a.name.localeCompare(b.name,"zh-Hant"));
     $("#macroTbl").innerHTML=`<div class="tblWrap"><table class="sortable"><thead><tr>
@@ -810,7 +858,7 @@ FD.pages.macro = {
       <tbody>${rows.map(r=>`<tr><td class="name">${esc(r.name)}</td><td>${r.id}</td>
         <td>${fmt.num(r.last)} ${esc(r.unit)}</td><td>${fmt.num(r.prev)}</td>
         <td class="${cls(r.last-r.prev)}">${r.prev!=null?(r.last-r.prev>0?"+":"")+fmt.num(r.last-r.prev):"—"}</td>
-        <td>${r.date}</td></tr>`).join("")}</tbody></table></div>
+        <td>${esc(r.date)}${r.id==="CPALTT01USM657N"?"（停更）":""}</td></tr>`).join("")}</tbody></table></div>
       ${srcLine("FRED (Federal Reserve Bank of St. Louis) · 更新於 "+fmt.date(d.updated_at),"snap","每日快照")}`;
     makeSortable(el);
   }
@@ -901,8 +949,7 @@ FD.pages.sources = {
     const meta=await localJSON("meta.json").catch(()=>null);
     const rows=[
       ["Yahoo Finance","台股/美股/ETF/全球指數/期貨/外匯/殖利率報價與歷史日線（含還原權息 adjclose）","GitHub Actions 定時快照（免費排程可能延遲）、每日歷史更新","非官方端點；盤中價可能延遲；期貨為連續合約，換月有跳空"],
-      ["Binance 公開 API","加密貨幣現貨全市場、K 線、深度、合約資金費率與未平倉","瀏覽器即時串流（WebSocket + REST）","USDT 交易對口徑"],
-      ["OKX 公開 API","永續合約資金費率、未平倉量排行","瀏覽器即時查詢","—"],
+      ["Binance 公開 API","加密貨幣現貨全市場、K 線、深度、合約資金費率與未平倉","瀏覽器 REST 查詢快照（深度每20秒）","USDT 交易對口徑"],
       ["CoinGecko","加密總市值、市占率、幣種排行與類別","瀏覽器查詢（快取 5 分鐘）","免費額度有限，尖峰可能暫時失敗"],
       ["DefiLlama","DeFi TVL、DEX 成交量、穩定幣流通量、收益池","瀏覽器查詢","來源約每小時更新一次"],
       ["Alternative.me","加密貨幣恐懼貪婪指數","瀏覽器查詢","每日更新"],
@@ -912,7 +959,7 @@ FD.pages.sources = {
       ["FRED","總經、殖利率、信用利差、金融情勢（聖路易聯準銀行）","GitHub Actions 每日快照","公布本身有落後；YoY 由指數計算"],
       ["U.S. Treasury","每日公債殖利率曲線、聯邦債務","Actions 每日快照 / 瀏覽器查詢","營業日更新"],
       ["CBOE","VIX 家族與 SKEW 全歷史日線","GitHub Actions 每日快照","盤後更新"],
-      ["TWSE 證交所","台股全市場收盤、PE/PB/殖利率","GitHub Actions 每日盤後快照","上市股票；上櫃以 Yahoo 精選清單呈現"],
+      ["TWSE 證交所","台股全市場收盤、PE/PB/殖利率","GitHub Actions 每小時及13:43、14:43盤後補抓（排程可能延遲）","同日正式收盤優先；估值非同日則另標示日期，無資料留白，上櫃另由 Yahoo 呈現"],
       ["Frankfurter (ECB)","交叉匯率矩陣","瀏覽器查詢","ECB 參考匯率，每營業日更新，無台幣"],
       ["CFTC","期貨交易人持倉報告 COT","瀏覽器查詢","每週五公布"],
       ["Polymarket","預測市場機率與成交量","瀏覽器查詢","市場定價，非事實"],
@@ -923,7 +970,7 @@ FD.pages.sources = {
       <ul>
         <li>每個區塊都標示<b>來源</b>與<b>資料時間</b>，並以徽章區分即時 / 延遲 / 快照。</li>
         <li>抓不到資料時顯示錯誤與上次成功時間，<b>不用模擬或假造數字</b>。</li>
-        <li>回測使用還原權息價格（adjclose），訊號於收盤產生、<b>隔日報酬</b>執行，避免未來函數；交易成本可調。</li>
+        <li>回測使用已完成、通過品質檢查的還原權息價格（adjclose），訊號於收盤產生、<b>隔日開盤</b>執行，避免未來函數；交易成本可調。</li>
         <li>AI 評分與市場解讀為<b>透明規則式計算</b>（公式寫在頁面上），不是黑箱預測。</li>
         <li>目前追蹤 ${FD.universe.length} 個 Yahoo 標的 + Binance 全市場加密貨幣；資料管線最後執行：${meta?fmt.date(meta.updated_at):"—"}（台北）。</li>
       </ul></div>
@@ -937,6 +984,7 @@ FD.pages.sources = {
 
 /* ---------- asset detail ---------- */
 async function renderAsset(el, sym){
+  const version=FD.routeVersion;
   const row=FD.bySym[sym];
   if(!row){
     /* TWSE full-market code without stored history */
@@ -951,7 +999,7 @@ async function renderAsset(el, sym){
   <div class="detailHead">
     <div><h2 style="margin:0;font-size:24px">${esc(row.name)} <small style="color:var(--faint);font-size:14px">${esc(sym)} · ${CAT[row.cat].name} / ${esc(row.sub)}</small></h2>
       <div class="price">${q?fmt.num(q.price):"—"} <small style="font-size:14px;color:var(--muted)">${esc(row.ccy)}</small>
-      <span class="${cls(q?.chgPct)}" style="font-size:17px">${q?fmt.pct(q.chgPct):""}</span></div></div>
+      <span class="${cls(q?.chgPct)}" style="font-size:17px">${q?fmt.pct(q.chgPct):""}</span></div><small class="sub">${esc(quoteStatus(q,row))}</small></div>
     <div class="controls" style="margin:0">
       <button class="btn ghost" onclick="location.hash='#/backtest?sym=${encodeURIComponent(sym)}'">🧪 用這檔回測</button>
       <button class="btn ghost" onclick="history.back()">← 返回</button>
@@ -974,13 +1022,14 @@ async function renderAsset(el, sym){
   makeSortable(el);
   let hist;
   try{ hist=await loadHistory(sym); }
-  catch(e){ $("#assetChart").innerHTML=`<div class="err">歷史資料載入失敗：${esc(e.message)}</div>`; return; }
+  catch(e){ if(version===FD.routeVersion) $("#assetChart").innerHTML=`<div class="err">歷史資料載入失敗：${esc(e.message)}</div>`; return; }
+  if(version!==FD.routeVersion)return;
   /* adj may start with nulls (missing adjclose); trim to first valid bar */
   const firstAdj=hist.adj.findIndex(x=>x!=null);
   if(firstAdj>0) for(const k of ["dates","o","h","l","c","adj","v"])
     hist[k]=hist[k].slice(firstAdj);
   const c=hist.adj, dates=hist.dates;
-  $("#assetSrc").innerHTML=srcLine(`Yahoo Finance 日線（還原權息）· ${dates[0]} ~ ${dates.at(-1)} · 共 ${dates.length} 根`,"snap","每日快照");
+  $("#assetSrc").innerHTML=srcLine(`Yahoo Finance 已完成日線（還原權息）· ${dates[0]} ~ ${dates.at(-1)} · 共 ${dates.length} 根 · 排除異常／未完成 ${hist.quality?.rejected||0}/${hist.quality?.incomplete||0} 根（可能有缺口）${hist.quality?.official_dates?.length?" · 近期正式 OHLC/量：TWSE":""}`,"snap","每日快照");
   /* timeframe tabs: slice history */
   const tfs=[["6M",126],["1Y",252],["3Y",756],["5Y",1260],["全部",99999]];
   const drawTF=(label,n)=>{
@@ -1014,7 +1063,9 @@ async function renderAsset(el, sym){
   };
   drawTF("1Y",252);
   /* AI score */
-  const sc=aiScore(c);
+  const ratioEligible=row.ccy!=="%"&&row.cat!=="futures"&&c.every(x=>Number.isFinite(x)&&x>0);
+  const sc=ratioEligible?aiScore(c):null;
+  if(!sc) $("#aiScoreBox").innerHTML=`<div class="sub">${ratioEligible?"有效日線不足，無法評分":"殖利率／期貨連續合約或非正價格不適用一般報酬評分"}</div>`;
   if(sc){
     const label=sc.total>=70?"偏強":sc.total>=55?"中性偏強":sc.total>=45?"中性":sc.total>=30?"中性偏弱":"偏弱";
     $("#aiScoreBox").innerHTML=`
@@ -1036,15 +1087,17 @@ async function renderAsset(el, sym){
   const tech=[["MA20",sma(20)],["MA60",sma(60)],["MA120",sma(120)],["MA240",sma(240)],
     ["EMA12",ema(12)],["EMA26",ema(26)],["RSI(14)",rsi],
     ["MACD DIF",macd.dif.at(-1)],["MACD Signal",macd.sig.at(-1)],["MACD Hist",macd.hist.at(-1)],
-    ["ATR(14)",atr],["ATR %",atr&&hist.c.at(-1)?atr/hist.c.at(-1)*100:null]];
+    ["ATR(14)",atr],["ATR %",ratioEligible&&atr&&hist.c.at(-1)>0?atr/hist.c.at(-1)*100:null]];
   $("#techBox").innerHTML=`<div class="statGrid">${tech.map(([n,v])=>`
     <div class="stat"><small>${n}</small><b>${v!=null?fmt.num(v):"—"}</b>
-    ${/^MA\d/.test(n)||n.startsWith("EMA")?`<small class="${cls(last-v)}">價格${last>v?"高於":"低於"} ${fmt.pct((last/v-1)*100,1)}</small>`:""}</div>`).join("")}</div>`;
+    ${v!=null&&v!==0&&ratioEligible&&(/^MA\d/.test(n)||n.startsWith("EMA"))?`<small class="${cls(last-v)}">價格${last>v?"高於":"低於"} ${fmt.pct((last/v-1)*100,1)}</small>`:""}</div>`).join("")}</div>`;
   /* performance */
+  if(!ratioEligible){$("#perfBox").innerHTML=`<div class="sub">利率及期貨連續合約僅供價格走勢參考，不以價格比值當作可投資報酬；需另建合約換月、保證金或債券現金流模型。</div>`;return;}
   const perfs=[["近1週",5],["近1月",21],["近3月",63],["近6月",126],["近1年",252],["近3年",756],["近5年",1260]]
     .map(([n,d])=>[n,IND.perf(c,d)]);
-  const yrs=(dates.length/252).toFixed(1);
-  const cagr=c.length>252? (Math.pow(c.at(-1)/c[0],252/(c.length-1))-1)*100 : null;
+  const years=(Date.parse(dates.at(-1))-Date.parse(dates[0]))/31557600000;
+  const yrs=years.toFixed(1);
+  const cagr=years>=1&&c[0]>0&&c.at(-1)>0? (Math.pow(c.at(-1)/c[0],1/years)-1)*100 : null;
   $("#perfBox").innerHTML=`<div class="statGrid">
     ${perfs.map(([n,v])=>`<div class="stat"><small>${n}</small><b class="${cls(v)}">${fmt.pct(v,1)}</b></div>`).join("")}
     <div class="stat"><small>年化報酬（${yrs}年）</small><b class="${cls(cagr)}">${fmt.pct(cagr,1)}</b></div>
@@ -1112,6 +1165,7 @@ function buildNav(){
     `<a href="#/${id}" data-page="${id}"><span class="ic">${icon}</span>${name}</a>`).join("");
 }
 async function route(keepScroll=false){
+  const version=++FD.routeVersion;
   const savedY=keepScroll? window.scrollY : 0;
   disposeCharts();
   const hash=location.hash.replace(/^#\//,"")||"overview";
@@ -1137,9 +1191,11 @@ async function route(keepScroll=false){
       await page.render(el,params);
     }
   }catch(e){
+    if(version!==FD.routeVersion)return;
     el.innerHTML=`<div class="err">頁面載入失敗：${esc(e.message)}<br>請重新整理，或稍後再試。</div>`;
     console.error(e);
   }
+  if(version!==FD.routeVersion)return;
   makeSortable(el);
   if(keepScroll) window.scrollTo({top:savedY});
 }
@@ -1150,7 +1206,7 @@ window.addEventListener("resize",()=>FD.charts.forEach(c=>{try{c.resize()}catch(
 async function buildTape(){
   const picks=["^TWII","2330.TW","^GSPC","^IXIC","NVDA","^VIX","GC=F","CL=F","TWD=X","^TNX","ES=F","0050.TW"];
   let items=picks.map(s=>{const r=FD.bySym[s],q=FD.quotes[s];
-    return q?`<span><b>${esc(r.name)}</b> ${fmt.num(q.price)} <i class="${cls(q.chgPct)}" style="font-style:normal">${fmt.pct(q.chgPct)}</i></span>`:"";}).join("");
+    return q?`<span title="${esc(quoteStatus(q,r))}"><b>${esc(r.name)}</b> ${fmt.num(q.price)} <i class="${cls(q.chgPct)}" style="font-style:normal">${fmt.pct(q.chgPct)}</i></span>`:"";}).join("");
   try{
     const d=await fetchJSON("https://data-api.binance.vision/api/v3/ticker/24hr?symbols="+encodeURIComponent('["BTCUSDT","ETHUSDT","SOLUSDT"]'),{ttl:60000});
     items+=d.map(x=>`<span><b>${x.symbol.replace("USDT","")}</b> ${fmt.num(+x.lastPrice)} <i class="${cls(+x.priceChangePercent)}" style="font-style:normal">${fmt.pct(+x.priceChangePercent)}</i></span>`).join("");
@@ -1161,7 +1217,7 @@ function tickClock(){
   const now=new Date();
   const tw=now.toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false});
   const ny=now.toLocaleString("en-US",{timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hour12:false});
-  $("#clock").innerHTML=`台北 <b>${tw}</b><br>紐約 ${ny} · 行情更新 ${FD.quotesAt?fmt.ago(FD.quotesAt):"—"}`;
+  $("#clock").innerHTML=`台北 <b>${tw}</b><br>紐約 ${ny} · 快照 ${FD.quotesAt?fmt.ago(FD.quotesAt):"—"}${snapshotWarning(FD.quotesAt)}`;
 }
 function buildSearch(){
   $$(".searchBox").forEach(boxWrap=>{
@@ -1274,7 +1330,7 @@ function initEntry(){
     const [uni,quotes]=await Promise.all([localJSON("universe.json"),localJSON("quotes.json")]);
     FD.universe=uni.items; FD.quotes=quotes.quotes; FD.quotesAt=quotes.updated_at;
     FD.universe.forEach(r=>FD.bySym[r.sym]=r);
-    $("#sideStatus").innerHTML=`追蹤 ${FD.universe.length} 個標的<br>行情更新於 ${fmt.date(FD.quotesAt)}<br>（台北時間）`;
+    $("#sideStatus").innerHTML=`追蹤 ${FD.universe.length} 個標的<br>快照 ${fmt.date(FD.quotesAt)}${snapshotWarning(FD.quotesAt)}<br>各標的時間另標示（台北）`;
   }catch(e){
     $("#sideStatus").textContent="行情資料載入失敗，請重新整理";
     console.error(e);
@@ -1288,7 +1344,7 @@ function initEntry(){
     try{
       const quotes=await fetchJSON("data/quotes.json?cb="+Date.now(),{ttl:0});
       FD.quotes=quotes.quotes; FD.quotesAt=quotes.updated_at;
-      $("#sideStatus").innerHTML=`追蹤 ${FD.universe.length} 個標的<br>行情更新於 ${fmt.date(FD.quotesAt)}<br>（台北時間）`;
+      $("#sideStatus").innerHTML=`追蹤 ${FD.universe.length} 個標的<br>快照 ${fmt.date(FD.quotesAt)}${snapshotWarning(FD.quotesAt)}<br>各標的時間另標示（台北）`;
       buildTape(); tickClock();
       if(!document.querySelector("#entry") && !location.hash.startsWith("#/backtest")) route(true);
     }catch(e){ console.warn("quotes refresh failed",e); }
