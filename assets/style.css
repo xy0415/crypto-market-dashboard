@@ -259,7 +259,7 @@ input[type=range]{accent-color:#111214}
 .dtag.sim{color:#5f6368;background:rgba(0,0,0,.06);border:1px solid rgba(0,0,0,.22)}
 .netCard .dtag.sim,.aiBox .dtag{color:#e8e8ea;background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.4)}
 
-/* Compact overview; the original cover is optional via ?cover=1. */
+/* Compact overview; the original cover is shown on first entry (or via ?cover=1). */
 #pageTitle{font-size:24px}
 #colorToggle,.searchBox input{min-height:44px}
 .grid:has(>.kpi){gap:16px}
