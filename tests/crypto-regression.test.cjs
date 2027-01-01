@@ -29,3 +29,35 @@ test("zero TTL requests do not retain dead cache entries",async()=>{
  await vm.runInContext("fetchJSON('data/quotes.json?cb=1',{ttl:0})",ctx);assert.equal(ctx.FD.cache.size,0);
  await vm.runInContext("fetchJSON('data/quotes.json?cb=2',{ttl:30000})",ctx);assert.equal(ctx.FD.cache.size,1);
 });
+
+test("third-party numeric fields and chart tooltip names are rendered as data, not HTML",async()=>{
+ const inert="<b>UNTRUSTED</b>";
+ const nodes=new Map(),charts=new Map();
+ const node=s=>{if(!nodes.has(s))nodes.set(s,{innerHTML:"",classList:{remove(){}}});return nodes.get(s)};
+ const fmt={num:String,pct:String,money:String,date:String};
+ const feed=async url=>{
+  if(url.includes("ticker/24hr"))return [row("BTCUSDT")];
+  if(url.includes("coins/markets"))return [{market_cap_rank:inert,symbol:"BTC",name:"Bitcoin",current_price:1},{market_cap_rank:2,symbol:"ETH",name:"Ethereum",current_price:2}];
+  if(url.includes("coins/categories"))return [{name:inert,market_cap:100,market_cap_change_24h:1}];
+  if(url.includes("fees/recommended"))return {fastestFee:inert,halfHourFee:2,economyFee:null};
+  if(url.includes("blocks/tip/height"))return 1;
+  if(url.includes("mining/hashrate"))return null;
+  if(url.includes("/v2/chains"))return [{name:inert,tvl:100}];
+  throw Error("fixture unavailable");
+ };
+ const c={FD:{routeVersion:1,pages:{},fetchJSON:feed,fmt,cls:()=>"",pill:String,srcLine:()=>"",makeSortable:()=>{},timers:[],AXIS:{axisLabel:{}},echart:(el,opts)=>charts.set(el,opts)},$:node,$$:()=>[],document:{body:{classList:{contains:()=>false}}},setInterval:()=>0,console,Set,Number};
+ vm.createContext(c);vm.runInContext(app.slice(app.indexOf("const esc ="),app.indexOf("const safeNewsUrl")),c);vm.runInContext(crypto,c);
+ vm.runInContext("drawCryptoChart=()=>{};drawDepth=()=>{};el={innerHTML:''}",c);
+ await vm.runInContext("FD.pages.crypto.render(el)",c);
+ assert.match(node("#cgTable").innerHTML,/<td>—<\/td>/);
+ assert.match(node("#cgTable").innerHTML,/<td>2<\/td>/);
+ assert.doesNotMatch(node("#cgTable").innerHTML,/<b>UNTRUSTED<\/b>/);
+ assert.match(node("#chainBox").innerHTML,/<b>— sat\/vB<\/b>/);
+ assert.match(node("#chainBox").innerHTML,/<b>2 sat\/vB<\/b>/);
+ assert.doesNotMatch(node("#chainBox").innerHTML,/<b>UNTRUSTED<\/b>/);
+ for(const id of ["#cgCat","#tvlChart"]){
+  const tooltip=charts.get(node(id)).tooltip.formatter({name:inert,value:100,data:{chg:1}});
+  assert.match(tooltip,/&lt;b&gt;UNTRUSTED&lt;\/b&gt;/);
+  assert.doesNotMatch(tooltip,/<b>UNTRUSTED<\/b>/);
+ }
+});

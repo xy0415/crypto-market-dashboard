@@ -2,6 +2,12 @@
 "use strict";
 const CRYPTO_TOP=["BTC","ETH","SOL","BNB","XRP","DOGE","ADA","AVAX","LINK","SUI","LTC","TRX","DOT","NEAR","UNI","AAVE","PEPE","SHIB","TON","XLM","HBAR","ICP","APT","ARB","OP","INJ","FIL","ATOM","ETC","BCH","TAO","ONDO","RENDER","FET","SEI","TIA","WIF","BONK","ENA","HYPE"];
 let cryptoState={sym:"BTCUSDT",interval:"1d"};
+// Numeric API fields must never be interpolated as unchecked HTML.
+function publicNumericText(value){
+  if(typeof value!=="number"&&(typeof value!=="string"||!value.trim()))return "—";
+  const n=Number(value);
+  return Number.isFinite(n)&&n>=0?String(n):"—";
+}
 // An invalid or delisted requested symbol can make Binance reject the entire batch.
 // Retry with the public all-symbol ticker only on a rejected batch (HTTP 400).
 async function fetchCryptoTickers(syms){
@@ -145,7 +151,7 @@ FD.pages.crypto = {
       if(version!==FD.routeVersion)return;
       $("#cgTable").innerHTML=`<div class="tblWrap"><table class="sortable"><thead><tr>
         <th>#</th><th>幣種</th><th>價格</th><th>24h%</th><th>7d%</th><th>市值</th></tr></thead>
-        <tbody>${mk.map(c=>`<tr><td>${c.market_cap_rank}</td>
+        <tbody>${mk.map(c=>`<tr><td>${publicNumericText(c.market_cap_rank)}</td>
           <td class="name"><b>${esc(c.symbol.toUpperCase())}</b> <small style="color:var(--faint)">${esc(c.name)}</small></td>
           <td>${fmt.num(c.current_price)}</td><td>${FD.pill(c.price_change_percentage_24h)}</td>
           <td>${FD.pill(c.price_change_percentage_7d_in_currency)}</td>
@@ -162,7 +168,7 @@ FD.pages.crypto = {
         .map(c=>({name:c.name,value:c.market_cap,
           itemStyle:{color:`rgba(${(c.market_cap_change_24h??0)>=0?upRgb:dnRgb},.55)`},
           chg:c.market_cap_change_24h}));
-      FD.echart($("#cgCat"),{tooltip:{formatter:p=>`${p.name}<br>市值 ${fmt.money(p.value)}<br>24h ${fmt.pct(p.data.chg)}`},
+      FD.echart($("#cgCat"),{tooltip:{formatter:p=>`${esc(p.name)}<br>市值 ${fmt.money(p.value)}<br>24h ${fmt.pct(p.data.chg)}`},
         series:[{type:"treemap",data,roam:false,nodeClick:false,breadcrumb:{show:false},
           label:{color:"#fff",fontSize:11,formatter:p=>p.name},
           itemStyle:{borderColor:"#f6f6f6",borderWidth:2,gapWidth:2}}]});
@@ -225,9 +231,9 @@ FD.pages.crypto = {
       const hr=hash?.hashrates?.at(-1)?.avgHashrate;
       $("#chainBox").innerHTML=`<div class="statGrid">
         <div class="stat"><small>區塊高度</small><b>${(+height).toLocaleString()}</b></div>
-        <div class="stat"><small>最快手續費</small><b>${fees.fastestFee} sat/vB</b></div>
-        <div class="stat"><small>半小時手續費</small><b>${fees.halfHourFee} sat/vB</b></div>
-        <div class="stat"><small>經濟手續費</small><b>${fees.economyFee} sat/vB</b></div>
+        <div class="stat"><small>最快手續費</small><b>${publicNumericText(fees.fastestFee)} sat/vB</b></div>
+        <div class="stat"><small>半小時手續費</small><b>${publicNumericText(fees.halfHourFee)} sat/vB</b></div>
+        <div class="stat"><small>經濟手續費</small><b>${publicNumericText(fees.economyFee)} sat/vB</b></div>
         <div class="stat"><small>全網算力</small><b>${hr?(hr/1e18).toFixed(0)+" EH/s":"—"}</b></div>
         </div>`+FD.srcLine("mempool.space","snap","查詢快照");
     }catch(e){ if(version!==FD.routeVersion)return; $("#chainBox").innerHTML=`<div class="err">鏈上資料載入失敗：${esc(e.message)}</div>`; }
@@ -236,7 +242,7 @@ FD.pages.crypto = {
       const chains=await FD.fetchJSON("https://api.llama.fi/v2/chains",{ttl:600000});
       if(version!==FD.routeVersion)return;
       const top=chains.sort((a,b)=>b.tvl-a.tvl).slice(0,12);
-      FD.echart($("#tvlChart"),{tooltip:{formatter:p=>`${p.name}<br>TVL ${fmt.money(p.value)}`},
+      FD.echart($("#tvlChart"),{tooltip:{formatter:p=>`${esc(p.name)}<br>TVL ${fmt.money(p.value)}`},
         xAxis:{type:"value",...FD.AXIS,axisLabel:{...FD.AXIS.axisLabel,formatter:v=>fmt.money(v)}},
         yAxis:{type:"category",inverse:true,data:top.map(c=>c.name),...FD.AXIS},
         grid:{left:8,right:20,top:10,bottom:10,containLabel:true},
